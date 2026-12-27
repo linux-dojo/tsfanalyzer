@@ -47,6 +47,9 @@ type Server struct {
 	cfgMu    sync.Mutex
 	cfgID    string
 	cfgTree  *parser.ConfigNode
+
+	// diskMu serialises the JSON files kept beside each archive (persist.go).
+	diskMu sync.Mutex
 }
 
 func NewServer(st store.Store, uploadDir string) *Server {
@@ -56,8 +59,8 @@ func NewServer(st store.Store, uploadDir string) *Server {
 		mux:       http.NewServeMux(),
 		parseSlot: make(chan struct{}, 1),
 	}
-	// The registry is in memory, so nothing survives a restart — including
-	// the indexes these blobs belong to. Clear them out rather than let each
+	// Parsed data is in memory, so the indexes these blobs belong to do not
+	// survive a restart. Clear them out rather than let each
 	// restart leave a few gigabytes behind.
 	if stale, err := filepath.Glob(filepath.Join(uploadDir, "*.sblob")); err == nil {
 		for _, p := range stale {
@@ -66,6 +69,7 @@ func NewServer(st store.Store, uploadDir string) *Server {
 			}
 		}
 	}
+	s.restoreFiles()
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("POST /api/v1/files", s.handleUpload)
 	s.mux.HandleFunc("GET /api/v1/files", s.handleList)
@@ -83,6 +87,10 @@ func NewServer(st store.Store, uploadDir string) *Server {
 	s.mux.HandleFunc("GET /api/v1/files/{id}/counters", s.handleCounters)
 	s.mux.HandleFunc("GET /api/v1/files/{id}/counters/data", s.handleCounterData)
 	s.mux.HandleFunc("DELETE /api/v1/files/{id}", s.handleDelete)
+	s.mux.HandleFunc("POST /api/v1/files/{id}/parse", s.handleParse)
+	s.mux.HandleFunc("GET /api/v1/files/{id}/bookmarks", s.handleBookmarks)
+	s.mux.HandleFunc("PUT /api/v1/files/{id}/bookmarks", s.handlePutBookmark)
+	s.mux.HandleFunc("DELETE /api/v1/files/{id}/bookmarks", s.handleDeleteBookmark)
 	return s
 }
 
@@ -123,7 +131,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Origin")
 		if r.Header.Get("Origin") == allowedOrigin {
 			w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		}
 	}
@@ -269,6 +277,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "could not register file")
 		return
 	}
+	s.saveMeta(id)
 	log.Printf("uploaded %s (%d bytes) as %s", rec.Filename, size, id)
 
 	// Parse in the background; clients poll the list/status endpoints.
@@ -577,6 +586,7 @@ func (s *Server) parseArchive(rec store.TechSupportFile) string {
 		log.Printf("parse %s FAILED: %s", rec.ID, errMsg)
 	}
 	_ = s.store.SetStatus(rec.ID, status, errMsg)
+	s.saveMeta(rec.ID)
 	return status
 }
 
@@ -644,14 +654,26 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("format") == "structured" {
 		const pageLimit = 50000
 		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-		entries, st := parser.StructureLogPageStats(entry, from, to, offset, pageLimit)
+		// ?line= or ?at= asks for the page holding that file line, or the
+		// entry nearest that time. Only the server can answer: the client sees
+		// one page, and pages count entries, which drift from file lines.
+		target := parser.LogTarget{}
+		target.Line, _ = strconv.Atoi(r.URL.Query().Get("line"))
+		at, okAt := parseTimeParam(r.URL.Query().Get("at"))
+		if !okAt {
+			httpError(w, http.StatusBadRequest, "bad ?at= timestamp (use YYYY-MM-DDTHH:MM:SS)")
+			return
+		}
+		target.At = at
+		entries, st, found := parser.StructureLogPageAt(entry, from, to, offset, pageLimit, target)
 		// The file-wide figures travel with the page so an empty result can
 		// explain itself: a filter that excludes everything and a file whose
 		// timestamps were never parsed look identical without them.
 		writeJSON(w, http.StatusOK, map[string]any{
-			"entries": entries, "total": st.Total, "offset": offset, "limit": pageLimit,
+			"entries": entries, "total": st.Total, "offset": found.Offset, "limit": pageLimit,
 			"file_total": st.FileTotal, "timestamped": st.Timestamped,
 			"first": st.First, "last": st.Last, "structured": st.Structured,
+			"target_line": found.Line, "target_ts": found.Ts,
 		})
 		return
 	}
@@ -661,7 +683,13 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(w, entry)
 		return
 	}
-	if err := parser.FilterLines(entry, w, from, to); err != nil {
+	// ?numbered=1 prefixes each line with its number in the file and a tab:
+	// once lines have been filtered out, position no longer says where one is
+	filter := parser.FilterLines
+	if r.URL.Query().Get("numbered") == "1" {
+		filter = parser.FilterLinesNumbered
+	}
+	if err := filter(entry, w, from, to); err != nil {
 		log.Printf("filter %s %s: %v", id, path, err)
 	}
 }
@@ -938,6 +966,8 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
 	f, err := s.store.Get(id)
 	if errors.Is(err, store.ErrNotFound) {
 		httpError(w, http.StatusNotFound, "file not found")
@@ -949,6 +979,8 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if f.StoragePath != "" {
 		os.Remove(f.StoragePath)
 		os.Remove(searchBlobPath(f.StoragePath))
+		os.Remove(metaPath(f.StoragePath))
+		os.Remove(bookmarksPath(f.StoragePath))
 	}
 	if err := s.store.Delete(id); err != nil {
 		httpError(w, http.StatusInternalServerError, "could not delete file")

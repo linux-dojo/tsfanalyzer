@@ -9,6 +9,14 @@
 # Rebuilt from scratch each run because /tmp does not survive a restart.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# With the real dependencies installed there is nothing to stand in for.
+if [ -d "$ROOT/frontend/node_modules/@types/react" ]; then
+  cd "$ROOT/frontend"
+  node node_modules/typescript/bin/tsc --noEmit && echo "tsc: clean"
+  exit
+fi
+
 WORK=/tmp/tscheck
 TSC=/usr/local/lib/node_modules_global/lib/node_modules/typescript/bin/tsc
 
@@ -60,6 +68,7 @@ declare module "react" {
   export type MouseEvent<T = any> = StubMouseEvent<T>;
   export type ChangeEvent<T = any> = StubChangeEvent<T>;
   export function useState<S>(initial: S | (() => S)): [S, (v: S | ((prev: S) => S)) => void];
+  export function useLayoutEffect(fn: () => void | (() => void), deps?: readonly any[]): void;
   export function useEffect(fn: () => void | (() => void), deps?: readonly any[]): void;
   export function useMemo<T>(fn: () => T, deps: readonly any[]): T;
   export function useRef<T>(v: T): { current: T };
@@ -124,7 +133,7 @@ declare namespace Dygraph {
 export = Dygraph;
 EOF
 
-cp "$ROOT/frontend/src/App.tsx" "$WORK/src/App.tsx"
-[ -f "$ROOT/frontend/src/main.tsx" ] && cp "$ROOT/frontend/src/main.tsx" "$WORK/src/main.tsx"
+rm -rf "$WORK/src/logs"
+cp -r "$ROOT/frontend/src/." "$WORK/src/"
 
 node "$TSC" -p "$WORK/tsconfig.json" && echo "tsc: clean"

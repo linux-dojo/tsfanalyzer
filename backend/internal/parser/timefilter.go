@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -47,6 +48,16 @@ func normalizeSyslogSpaces(s string) string {
 // without their own timestamp (stack traces, continuations) inherit the
 // timestamp of the closest preceding timestamped line.
 func FilterLines(r io.Reader, w io.Writer, from, to time.Time) error {
+	return filterLines(r, w, from, to, false)
+}
+
+// FilterLinesNumbered is FilterLines with each line prefixed by its 1-based
+// number in the source file and a tab.
+func FilterLinesNumbered(r io.Reader, w io.Writer, from, to time.Time) error {
+	return filterLines(r, w, from, to, true)
+}
+
+func filterLines(r io.Reader, w io.Writer, from, to time.Time, numbered bool) error {
 	refYear := from.Year()
 	if refYear <= 1 {
 		refYear = time.Now().UTC().Year()
@@ -60,7 +71,7 @@ func FilterLines(r io.Reader, w io.Writer, from, to time.Time) error {
 	var last time.Time
 	haveTs := false
 
-	for sc.Scan() {
+	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
 		if t, ok := extractTimestamp(line, refYear); ok {
 			last = t
@@ -75,6 +86,10 @@ func FilterLines(r io.Reader, w io.Writer, from, to time.Time) error {
 			keep = (from.IsZero() || !last.Before(from)) && (to.IsZero() || !last.After(to))
 		}
 		if keep {
+			if numbered {
+				bw.WriteString(strconv.Itoa(n))
+				bw.WriteByte('\t')
+			}
 			bw.WriteString(line)
 			bw.WriteByte('\n')
 		}

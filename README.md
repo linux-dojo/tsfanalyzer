@@ -7,8 +7,8 @@ Browser-based tool to upload, parse, and analyze Palo Alto Networks firewall tec
 What `docker compose up` actually runs — two containers, no datastores:
 
 ```
-browser ── nginx ──► api (Go) ──► local disk volume   (raw .tgz blobs)
-                                  in-memory store     (registry, parsed values, counter series)
+browser ── nginx ──► api (Go) ──► local disk volume   (raw .tgz blobs, file records, bookmarks)
+                                  in-memory store     (parsed values, counter series)
 ```
 
 - **api** — Go HTTP API: uploads, file registry, parsed-data queries, graph data.
@@ -159,7 +159,27 @@ scan returns. If the blob is missing, search falls back to scanning the archive.
 
 Cost: the blob is roughly the uncompressed size of the archive (a 100 MB `.tgz` is
 around 1 GB), stored in the `upload-data` volume and deleted with its file. Stale
-blobs are cleared at startup, since the in-memory registry does not survive a restart.
+blobs are cleared at startup, since the in-memory index does not survive a restart.
+
+### Log viewer
+
+- Long messages wrap to the width of the pane. Drag the Timestamp and Label borders to
+  resize them (kept between sessions); double-click a border to fit the contents.
+- **Filter / Highlight** beside the search box: show only what matches, or show every
+  line with the matches marked.
+- **Go to time** jumps to the entry nearest a timestamp, on whichever page it is.
+- **◫** beside a file shows it next to the current one. The two scroll independently.
+- **☆** beside a line number bookmarks the line; the Bookmarks panel lists them in time
+  order across files, each with a note.
+- Position, search and view are kept per file when switching layout or tab.
+
+### What survives a restart
+
+Each archive has two small JSON files beside it on the volume: its record
+(`<id>.tgz.meta.json`) and its bookmarks (`<id>.tgz.bookmarks.json`). Both are deleted
+with the file. Parsed data is not kept: a file from before a restart is listed, and is
+analysed again when first opened rather than all at once at startup, which could exhaust
+the container's memory. Archives uploaded before records were kept are not listed.
 
 ## Quickstart (dev)
 
@@ -183,7 +203,7 @@ Legend: `[x]` done · `[~]` partial (works in-memory; production backing store s
 - [x] Phase 1 — scaffold, CI, stub upload endpoint, frontend shell
 - [~] Phase 2 — file registry + upload storage
   - [x] file registry behind `store.Store` interface, upload/list/get/delete API
-  - [ ] back the registry with Postgres and move raw blobs to MinIO (today: in-memory + local disk)
+  - [ ] back the registry with Postgres and move raw blobs to MinIO (today: JSON records + local disk)
 - [~] Phase 3 — extraction + system-info parser
   - [x] archive indexer, `show system info` extractor (version, serial, licenses, …)
   - [ ] move extraction into the **worker** via Redis/asynq (today: inline goroutine in the api)
@@ -198,6 +218,6 @@ Legend: `[x]` done · `[~]` partial (works in-memory; production backing store s
 ```
 backend/    Go API (active) + worker (stub). Currently stdlib-only;
             pgx/asynq/minio land when Phases 2–3 move off the in-memory store.
-frontend/   React + TS (Vite)
+frontend/   React + TS (Vite); the log viewer and search are in src/logs/
 .github/    CI pipeline
 ```

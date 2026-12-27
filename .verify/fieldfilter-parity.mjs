@@ -1,52 +1,16 @@
 // Parity harness for the awk-style field filter.
 //
 // The clause is implemented twice — Go (parser/fieldfilter.go) for the
-// archive search, TypeScript (App.tsx) for the in-file search — and the same
-// query typed in either box must give the same answer. This script extracts
-// the real TypeScript source out of App.tsx, transpiles it, and compares it
+// archive search, TypeScript (logs/query.ts) for the in-file search — and the same
+// query typed in either box must give the same answer. This script loads
+// the real TypeScript module and compares it
 // against a transcription of the Go logic on a grid of lines x clauses.
 //
 // Divergence here means one of the two boxes is lying to the user.
 
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { loadModule } from "./tsmodule.mjs";
 
-const ROOT = new URL("..", import.meta.url).pathname;
-const TSC = "/usr/local/lib/node_modules_global/lib/node_modules/typescript/bin/tsc";
-const WORK = "/tmp/ffparity";
-
-/* ---------- pull the real TS out of App.tsx ---------- */
-
-const app = readFileSync(ROOT + "frontend/src/App.tsx", "utf8");
-const start = app.indexOf("/* ---------- awk-style field filter");
-const end = app.indexOf("function parseLineQuery(");
-if (start < 0 || end < 0 || end <= start) {
-  console.error("FAIL: could not locate the field-filter section in App.tsx");
-  process.exit(1);
-}
-const section = app.slice(start, end);
-for (const name of [
-  "messageFields", "messageStart", "messageFieldsSep", "parseSeparator",
-  "fieldNumber", "parseFieldFilter", "splitFieldClause",
-]) {
-  if (!section.includes(`function ${name}`)) {
-    console.error(`FAIL: ${name} is not inside the extracted section`);
-    process.exit(1);
-  }
-}
-
-mkdirSync(WORK, { recursive: true });
-writeFileSync(
-  `${WORK}/ts.ts`,
-  section +
-    "\nexport { messageFields, messageStart, messageFieldsSep, parseSeparator," +
-    " fieldNumber, parseFieldFilter, splitFieldClause };\n"
-);
-execFileSync("node", [TSC, `${WORK}/ts.ts`, "--target", "es2020", "--module", "esnext", "--skipLibCheck"], {
-  stdio: "inherit",
-});
-const ts = await import(pathToFileURL(`${WORK}/ts.js`).href);
+const ts = await loadModule("query.ts");
 
 /* ---------- transcription of the Go implementation ---------- */
 

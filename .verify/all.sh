@@ -54,12 +54,12 @@ fi
 # ---- TypeScript and the JS harnesses: need node --------------------------
 if have node; then
   run "ts: types" bash .verify/tscheck.sh
-  for m in sidx fieldfilter-parity kind-detect result-separators; do
+  for m in sidx fieldfilter-parity kind-detect result-separators log-layout; do
     run "js: $m" node ".verify/$m.mjs"
   done
 else
   skip "ts: types" "node not installed"
-  for m in sidx fieldfilter-parity kind-detect result-separators; do
+  for m in sidx fieldfilter-parity kind-detect result-separators log-layout; do
     skip "js: $m" "node not installed"
   done
 fi

@@ -81,6 +81,72 @@ func StructureLogPage(r io.Reader, from, to time.Time, offset, limit int) ([]Log
 // unfiltered costs nothing extra — the entries were being built in full
 // either way — and it is what lets the caller say *why* a page is empty.
 func StructureLogPageStats(r io.Reader, from, to time.Time, offset, limit int) ([]LogEntry, LogPageStats) {
+	page, st, _ := StructureLogPageAt(r, from, to, offset, limit, LogTarget{})
+	return page, st
+}
+
+// LogTarget asks for the page holding a particular entry instead of a page at
+// a known offset: the one carrying a file line, or the one nearest a time.
+type LogTarget struct {
+	Line int
+	At   time.Time
+}
+
+// LogFound is the page actually returned and, when a target was given and
+// could be located, the entry it resolved to. Line is 0 when nothing was
+// found, which for a time means no entry carries a timestamp.
+type LogFound struct {
+	Offset int
+	Line   int
+	Ts     string
+}
+
+// locate returns the index of the target entry, or -1. Lines only increase, so
+// the last entry at or before the target is the nearest: the line itself may
+// have been folded away. Times need a full scan, because a log can step
+// backwards when a clock is corrected.
+func (t LogTarget) locate(all []LogEntry) int {
+	best := -1
+	if t.Line > 0 {
+		for i, e := range all {
+			if e.Line > t.Line {
+				break
+			}
+			// the first entry of a line that holds several
+			if best < 0 || e.Line != all[best].Line {
+				best = i
+			}
+		}
+		if best < 0 && len(all) > 0 {
+			best = 0 // the target precedes everything shown
+		}
+		return best
+	}
+	if t.At.IsZero() {
+		return -1
+	}
+	var bestGap time.Duration
+	prev := ""
+	for i, e := range all {
+		if e.Ts == "" || e.Ts == prev {
+			continue // unplaced, or no nearer than the entry above it
+		}
+		prev = e.Ts
+		ts, err := time.Parse(logTsLayout, normalizeLogTs(e.Ts))
+		if err != nil {
+			continue
+		}
+		gap := ts.Sub(t.At).Abs()
+		if best < 0 || gap < bestGap {
+			best, bestGap = i, gap
+		}
+	}
+	return best
+}
+
+// StructureLogPageAt is StructureLogPageStats that can also find its own page.
+// With a target, offset is ignored if the target can be located.
+func StructureLogPageAt(r io.Reader, from, to time.Time, offset, limit int, target LogTarget) ([]LogEntry, LogPageStats, LogFound) {
 	// A GlobalProtect agent log has its own line formats; sniffing the opening
 	// lines picks the right parser without the caller needing to know which
 	// kind of archive the file came out of.
@@ -137,6 +203,14 @@ func StructureLogPageStats(r io.Reader, from, to time.Time, offset, limit int) (
 		all = kept
 	}
 	total := len(all)
+	var found LogFound
+	if i := target.locate(all); i >= 0 {
+		found.Line, found.Ts = all[i].Line, all[i].Ts
+		offset = 0
+		if limit > 0 {
+			offset = i / limit * limit
+		}
+	}
 	if offset < 0 {
 		offset = 0
 	}
@@ -148,7 +222,8 @@ func StructureLogPageStats(r io.Reader, from, to time.Time, offset, limit int) (
 		end = offset + limit
 	}
 	st.Total = total
-	return all[offset:end], st
+	found.Offset = offset
+	return all[offset:end], st, found
 }
 
 // logTsLayout is the display timestamp format shared by both parsers. It sorts

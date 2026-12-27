@@ -117,7 +117,7 @@ select {
 .log-title {
   font-family: ui-monospace, monospace; font-size: 13.5px; background: #14202e;
   color: #e7ecf2; padding: 8px 14px; border-radius: 8px 8px 0 0;
-  display: flex; justify-content: space-between; align-items: center;
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 12px;
 }
 .view-toggle {
   border: 1px solid #3c5168; background: transparent; color: #c4cdd8;
@@ -153,29 +153,48 @@ select {
   padding: 4px 12px; cursor: pointer; font-size: 12.5px;
 }
 .pager button:disabled { opacity: 0.4; cursor: default; }
+/* Columns are set inline by LogContent, which also needs the 12px padding and
+   14px gap to work out how much text fits; keep ROW_PAD and COL_GAP in step. */
+.vt-head-clip { overflow: hidden; background: #fafbfc; }
 .vt-head {
-  display: grid; grid-template-columns: 150px 260px 1fr; gap: 14px;
+  display: grid; gap: 14px;
   padding: 8px 12px; font-size: 12px; font-weight: 700; color: #3c4654;
   background: #fafbfc; border-bottom: 1px solid #e6e9ee;
 }
-.vt-body { height: 520px; overflow: auto; }
-.viewer-pane .vt-body { height: calc(100vh - 220px); }
+.vt-head-col { position: relative; }
+.col-grip {
+  position: absolute; top: -8px; bottom: -8px; right: -11px; width: 9px;
+  cursor: col-resize; touch-action: none;
+}
+.col-grip::after {
+  content: ""; position: absolute; top: 6px; bottom: 6px; left: 4px; width: 1px; background: #c5ccd6;
+}
+.col-grip:hover::after { background: #2f6fed; width: 2px; }
+.col-dragging, .col-dragging * { cursor: col-resize !important; user-select: none !important; }
+.vt-body { height: 520px; overflow: auto; overflow-anchor: none; }
+.vt-probe { position: absolute; visibility: hidden; white-space: pre; font-family: ui-monospace, monospace; font-size: 12.5px; }
 .vt-row {
-  display: grid; grid-template-columns: 150px 260px 1fr; gap: 14px;
+  display: grid; gap: 14px;
   height: 22px; line-height: 22px; padding: 0 12px;
   font-family: ui-monospace, monospace; font-size: 12.5px;
   overflow: hidden;
 }
 .vt-row:nth-child(odd) { background: #fbfcfe; }
-.vt-row .lt-msg { overflow: hidden; }
+.vt-row .lt-msg { overflow: hidden; tab-size: 8; }
+.lt-hit { background: #ffe066; color: inherit; border-radius: 2px; }
+.lt-ln {
+  border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit;
+  color: #8a94a3; text-align: right; white-space: nowrap; user-select: none;
+}
+.lt-star { float: left; visibility: hidden; color: #b7791f; }
+.vt-row:hover .lt-star, .lt-ln:focus-visible .lt-star, .lt-ln-saved .lt-star { visibility: visible; }
+.lt-ln-saved { color: #b7791f; font-weight: 700; }
+.vt-head-ln { text-align: right; }
 
 /* Raw view shares the virtualized list so it gets search, context flags and
-   the maximized height; it just collapses to a single column, since a raw
-   line has no timestamp or label of its own. */
-.vt-raw .vt-row, .vt-raw .vt-head { grid-template-columns: 1fr; }
-.vt-raw .lt-ts, .vt-raw .lt-label { display: none; }
+   the maximized height; it just has no timestamp or label column, since
+   a raw line has neither of its own. */
 .vt-head-raw { color: #5a6675; font-weight: 600; }
-.vt-raw .lt-msg { overflow-x: visible; }
 .hl-vt { background: #fff3cd !important; }
 
 /* file filter inside picker */
@@ -397,7 +416,43 @@ select {
 }
 .viewer-files button:hover { background: #243349; }
 .viewer-files button.active { background: #2f6fed; color: #fff; }
-.viewer-pane { flex: 1; overflow: auto; padding: 16px 20px; }
+.viewer-pane { flex: 1; min-width: 0; display: flex; padding: 12px; }
+/* the log fills whatever height its toolbar leaves, even when that wraps */
+.viewer-slot { flex-basis: 0; min-width: 0; }
+.viewer-slot .log-block { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.viewer-slot .vt-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.viewer-slot .vt-body { flex: 1; height: auto; min-height: 0; }
+.viewer-divider { flex: 0 0 11px; cursor: col-resize; touch-action: none; position: relative; }
+.viewer-divider::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 3px;
+  background: #cfd6df; border-radius: 2px;
+}
+.viewer-divider:hover::after { background: #2f6fed; }
+.viewer-max-actions { display: flex; align-items: center; gap: 10px; }
+.viewer-max-error { color: #ffb4ab; font-size: 13px; }
+.viewer-files button.active-split { background: #3b4f6b; color: #fff; }
+.viewer-files .viewer-file-split { flex-shrink: 0; padding: 8px 5px; }
+
+/* bookmarks */
+.bm-toggle { margin-left: 8px; }
+.bm-panel {
+  background: #fff; border: 1px solid #e6e9ee; border-radius: 8px;
+  padding: 6px 12px; margin: 8px 0; max-height: 260px; overflow-y: auto; flex-shrink: 0;
+}
+.viewer-max .bm-panel { margin: 0; border-radius: 0; }
+.bm-row { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; border-bottom: 1px solid #f0f2f5; }
+.bm-row:last-child { border-bottom: 0; }
+.bm-open {
+  flex: 3; min-width: 0; border: 0; background: transparent; cursor: pointer; text-align: left;
+  display: flex; flex-direction: column; gap: 2px; font-family: ui-monospace, monospace; font-size: 12px;
+}
+.bm-open:hover .bm-where { text-decoration: underline; }
+.bm-where { color: #2455c3; font-weight: 600; }
+.bm-text { color: #5a6675; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bm-note {
+  flex: 2; min-width: 0; resize: vertical; font: inherit; font-size: 12.5px;
+  padding: 5px 8px; border: 1px solid #d4d9e0; border-radius: 5px;
+}
 .viewer-pane .log-table-wrap { max-height: none; }
 .viewer-pane .log-block { margin-bottom: 0; }
 .log-pre {
@@ -744,7 +799,12 @@ td button { border: 0; background: #fdecea; color: #c0392b; padding: 5px 10px; b
 
 /* per-file search in the log viewer header */
 .log-title-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.log-title-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.log-title-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.log-goto { display: flex; align-items: center; gap: 5px; margin: 0; }
+.log-goto input {
+  padding: 2px 6px; font-size: 12px; border: 1px solid #3c5168; border-radius: 5px;
+  background: #0d1622; color: #e7ecf2; color-scheme: dark;
+}
 .log-search {
   width: 300px; max-width: 40vw; padding: 3px 9px; font-size: 12px;
   border: 1px solid #3c5168; border-radius: 5px;

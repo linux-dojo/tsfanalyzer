@@ -42,8 +42,11 @@ Vite 5.x is end-of-life and will not be patched. Fixed lines are 6.4.3, 7.3.5 an
 - "vite": "^5.4.0"
 + "@vitejs/plugin-react": "^4.3.4",
 + "vite": "^6.4.3"
-+ "overrides": { "esbuild": ">=0.25.0" }
++ "overrides": { "esbuild": "^0.25.0" }
 ```
+
+The override was first written as `>=0.25.0`. With no lockfile that later resolved to
+esbuild 0.28, which Vite 6 does not support, and the build failed.
 
 Vite 6 keeps `@vitejs/plugin-react` 4.x compatibility, so the blast radius is one
 major version rather than three. Vite 8 is the longer-term target and needs
@@ -192,8 +195,8 @@ These were checked and needed no change. Recorded so the next review does not
 have to rediscover them.
 
 **No zip-slip or tar-slip.** Archive member names never reach the filesystem.
-The only writes are `<id>.tgz` and `<id>.tgz.sblob`, both named from a
-`crypto/rand` identifier. Names like `../../../../etc/passwd` survive as opaque
+The only writes are `<id>.tgz` and files beside it (`.sblob`, `.meta.json`,
+`.bookmarks.json`), all named from a `crypto/rand` identifier. Names like `../../../../etc/passwd` survive as opaque
 map keys and display strings, which is harmless. `TestArchiveMemberNamesNeverReachTheFilesystem`
 pins this so that a future change which starts extracting to disk has to
 confront it.
@@ -233,7 +236,7 @@ capped at 6 GiB and the postings budget at ~96 MB.
 | **No authentication or authorization** | Anyone who can reach the port can upload, read and delete every archive. Acceptable on a laptop or a trusted internal host; a blocker for a shared deployment. This is the single largest gap and it is a product decision, not an oversight. |
 | **No TLS** | Plain HTTP. Terminate TLS at a reverse proxy if this is ever exposed beyond localhost. |
 | **No quotas or rate limiting** | One user can fill the upload volume with legitimate archives. |
-| **Archives are not encrypted at rest** | They sit on a Docker volume as uploaded. |
+| **Archives are not encrypted at rest** | They sit on a Docker volume as uploaded, with their bookmarks and notes. |
 | **No audit log** | Uploads and deletes are logged to stdout; nothing is retained. |
 | **Lockfile not yet committed** | Run `npm install` and commit `package-lock.json`. |
 
@@ -246,7 +249,7 @@ worth making explicitly.
 ## 5. Verifying
 
 ```bash
-bash .verify/all.sh          # 9 static checks, no Go toolchain needed
+bash .verify/all.sh          # 10 static checks, no Go toolchain needed
 cd backend && go vet ./... && go test ./...
 cd frontend && npm install && npm run build
 ```

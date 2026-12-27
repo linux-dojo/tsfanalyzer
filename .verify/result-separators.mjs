@@ -1,40 +1,13 @@
 // Checks the separator logic for search results.
 //
 // Two places had blocks running together with nothing between them: the
-// archive-search result list (continuesPrevious, extracted from App.tsx and
+// archive-search result list (continuesPrevious, from logs/query.ts,
 // exercised directly) and the maximized in-file table, whose row pipeline is
 // simulated here because it lives inside a component.
 
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { loadModule } from "./tsmodule.mjs";
 
-const ROOT = new URL("..", import.meta.url).pathname;
-const TSC = "/usr/local/lib/node_modules_global/lib/node_modules/typescript/bin/tsc";
-const WORK = "/tmp/sepcheck";
-
-/* ---------- the real continuesPrevious out of App.tsx ---------- */
-
-const app = readFileSync(ROOT + "frontend/src/App.tsx", "utf8");
-const start = app.indexOf("/* Two results continue one another");
-const end = app.indexOf("interface LineQuery");
-if (start < 0 || end < 0) {
-  console.error("FAIL: could not locate continuesPrevious in App.tsx");
-  process.exit(1);
-}
-mkdirSync(WORK, { recursive: true });
-writeFileSync(
-  `${WORK}/sep.ts`,
-  `interface ContextLine { line_no: number; text: string; before: boolean }
-interface SearchResult { type: "file" | "line"; path: string; line_no?: number; text?: string; context?: ContextLine[]; filtered?: boolean }
-` +
-    app.slice(start, end) +
-    "\nexport { continuesPrevious };\n"
-);
-execFileSync("node", [TSC, `${WORK}/sep.ts`, "--target", "es2020", "--module", "esnext", "--skipLibCheck"], {
-  stdio: "inherit",
-});
-const { continuesPrevious } = await import(pathToFileURL(`${WORK}/sep.js`).href);
+const { continuesPrevious } = await loadModule("query.ts");
 
 let failures = 0;
 const check = (ok, msg) => { console.log(`${ok ? "PASS" : "FAIL"}  ${msg}`); if (!ok) failures++; };
@@ -63,7 +36,7 @@ check(continuesPrevious({ type: "file", path: "a.log" }, line("a.log", 3)) === f
 
 /* ---------- the in-file table pipeline ---------- */
 
-// mirrors shownEntries + rows in App.tsx
+// mirrors shownEntries + rows in logs/LogContent.tsx
 function buildRows(entries, opts) {
   const { matchIdx, before, after, keep } = opts;
   const matched = new Set(matchIdx);
