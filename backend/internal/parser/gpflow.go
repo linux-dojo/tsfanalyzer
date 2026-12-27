@@ -230,13 +230,16 @@ var (
 		`tunnel is down|` +
 		`user was logged out of gateway|` +
 		`portal status is (User authentication failed|Invalid portal)`)
+	gpHIPRe = regexp.MustCompile(`(?i)hip report (submitted to|check with) (the )?gateway`)
 	// The one error the agent emits for "no gateway could be used", whatever
 	// the underlying cause. On its own it is unhelpful, so the gateway
 	// analysis below supplies the reason.
 	gpNoGatewayRe   = regexp.MustCompile(`(?i)network connection is unreachable or the gateway is unresponsive`)
 	gpNoNetworkRe   = regexp.MustCompile(`(?i)no network connectivity`)
-	gpFlowPortalRe  = regexp.MustCompile(`(?i)(?:portal|to the portal) ([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9.\-]+)`)
-	gpFlowGatewayRe = regexp.MustCompile(`(?i)(?:gateway|with Gateway|to gateway) ([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9.\-]+)`)
+	// Host names end in a letter or digit, so the full stop closing a sentence
+	// is not taken as part of one.
+	gpFlowPortalRe  = regexp.MustCompile(`(?i)(?:portal|portal login completed with address) ([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9.\-]*[A-Za-z0-9])`)
+	gpFlowGatewayRe = regexp.MustCompile(`(?i)(?:gateway|with Gateway|to gateway) ([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9.\-]*[A-Za-z0-9])`)
 	gpFlowUserRe    = regexp.MustCompile(`(?i)and user (\S+?)\.?$`)
 
 	// The cookie is the whole mechanism behind not authenticating twice.
@@ -417,8 +420,9 @@ func attemptsFromLines(lines []gpFlowLine) []GPAttempt {
 		// A settled attempt has reached its verdict. Anything after it belongs
 		// to whatever comes next, not to this one — without this a tunnel that
 		// came up cleanly was retroactively marked failed by the drop that
-		// followed it minutes later.
-		if cur.settled {
+		// followed it minutes later. The HIP report is the exception: it is the
+		// last stage of a connection and always follows the tunnel.
+		if cur.settled && !(best[StageTunnel].Status == "ok" && gpHIPRe.MatchString(l.msg)) {
 			continue
 		}
 

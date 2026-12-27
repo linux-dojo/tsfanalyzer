@@ -106,14 +106,14 @@ func TestCpu15mPerMinuteRows(t *testing.T) {
 	if len(avg1) != 2 || len(max1) != 2 {
 		t.Fatalf("core1: got %d avg / %d max samples, want 2/2", len(avg1), len(max1))
 	}
-	// first row = block ts, second row = one minute earlier
+	// the first row is the block's own time and each later one a minute
+	// earlier, but a series is stored oldest first
 	blockTs, _ := time.Parse("2006-01-02 15:04:05", "2026-06-09 11:27:40")
-	// store order follows file order; sample[0] is row 0
-	if !avg1[0].Ts.Equal(blockTs) || !avg1[1].Ts.Equal(blockTs.Add(-time.Minute)) {
+	if !avg1[0].Ts.Equal(blockTs.Add(-time.Minute)) || !avg1[1].Ts.Equal(blockTs) {
 		t.Fatalf("row timestamps wrong: %v, %v", avg1[0].Ts, avg1[1].Ts)
 	}
-	if avg1[1].Value != 1 || max1[1].Value != 2 {
-		t.Fatalf("core1 row2 = avg %v max %v, want 1/2", avg1[1].Value, max1[1].Value)
+	if avg1[0].Value != 1 || max1[0].Value != 2 {
+		t.Fatalf("core1 row2 = avg %v max %v, want 1/2", avg1[0].Value, max1[0].Value)
 	}
 	if _, ok := got["dp__cpu__00_avg"]; !ok {
 		t.Fatal("zero-padded core name dp__cpu__00_avg missing")
@@ -520,10 +520,11 @@ func TestResourceUtil(t *testing.T) {
 	if v := got["dp__ru__session_avg"]; len(v) != 15 {
 		t.Fatalf("session_avg = %d samples, want 15", len(v))
 	}
-	if v := got["dp__ru__pktbuf_avg"]; len(v) != 15 || v[0].Value != 3 {
+	// the row is newest first and the series oldest first, so column 1 is last
+	if v := got["dp__ru__pktbuf_avg"]; len(v) != 15 || v[14].Value != 3 {
 		t.Fatalf("pktbuf_avg = %+v", v)
 	}
-	if v := got["dp__ru__swtags_max"]; len(v) != 15 || v[0].Value != 6 {
+	if v := got["dp__ru__swtags_max"]; len(v) != 15 || v[14].Value != 6 {
 		t.Fatalf("swtags_max = %+v", v)
 	}
 	// newest-first: the "1" is column 5 -> 4 minutes before the block ts
