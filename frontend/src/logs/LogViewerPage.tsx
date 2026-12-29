@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useBookmarks } from "./bookmarks";
 import { LogContent } from "./LogContent";
 import { MaxViewer, showFile, useViewerLayout } from "./MaxViewer";
-import { nextJumpSeq } from "./state";
+import { logStateFor, nextJumpSeq } from "./state";
 import type { ViewItem } from "./types";
 
 export function LogViewerPage({ fileId }: { fileId: string }) {
@@ -24,11 +24,19 @@ export function LogViewerPage({ fileId }: { fileId: string }) {
     setLayout(showFile(layout, path));
   };
 
-  if (paths.length === 0) {
+  // the address lists the open files, so a reload must not bring this one back
+  const close = (path: string) => {
+    setItems((v) => v.filter((it) => it.path !== path));
+    logStateFor(fileId).views.delete(path); // closing a file starts it afresh
+    q.set("paths", paths.filter((p) => p !== path).join("|"));
+    window.history.replaceState(null, "", `${window.location.pathname}?${q.toString()}`);
+  };
+
+  if (items.length === 0) {
     return (
       <div className="page">
         <main className="content">
-          <h2>No files selected.</h2>
+          <h2>No files open.</h2>
           <p>
             <a className="file-link" href={`/files/${fileId}`}>← Back to file</a>
           </p>
@@ -49,6 +57,7 @@ export function LogViewerPage({ fileId }: { fileId: string }) {
         bookmarks={bookmarks}
         onOpen={openAt}
         onMinimize={() => setMaximized(false)}
+        onClose={close}
       />
     );
   }
@@ -67,7 +76,16 @@ export function LogViewerPage({ fileId }: { fileId: string }) {
           )}
         </p>
         {items.map((it) => (
-          <LogContent key={it.path} fileId={fileId} path={it.path} from={from} to={to} jump={it} bookmarks={bookmarks} />
+          <LogContent
+            key={it.path}
+            fileId={fileId}
+            path={it.path}
+            from={from}
+            to={to}
+            jump={it}
+            bookmarks={bookmarks}
+            onClose={() => close(it.path)}
+          />
         ))}
       </main>
     </div>

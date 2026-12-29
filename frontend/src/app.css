@@ -818,7 +818,7 @@ td button { border: 0; background: #fdecea; color: #c0392b; padding: 5px 10px; b
 .viewer-file-row { display: flex; align-items: center; gap: 2px; }
 .viewer-file-row > button:first-child { flex: 1; min-width: 0; }
 .viewer-file-close {
-  border: 0; background: transparent; color: #7d8ea0; cursor: pointer;
+  flex-shrink: 0; border: 0; background: transparent; color: #7d8ea0; cursor: pointer;
   padding: 6px 8px; border-radius: 5px; font-size: 11px;
 }
 .viewer-file-close:hover { background: #3a2422; color: #ffb4ab; }

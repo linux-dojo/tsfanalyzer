@@ -58,32 +58,48 @@ func FilterLinesNumbered(r io.Reader, w io.Writer, from, to time.Time) error {
 }
 
 func filterLines(r io.Reader, w io.Writer, from, to time.Time, numbered bool) error {
-	refYear := from.Year()
-	if refYear <= 1 {
-		refYear = time.Now().UTC().Year()
+	// the same format detection and timestamp parsing as the table view
+	head, rest := headLines(r, logSniffLines)
+	gp := looksLikeGPLog(head)
+	yearHint := looseYearHint(head)
+	if yearHint == 0 {
+		yearHint = from.Year()
+	}
+	if yearHint <= 1 {
+		yearHint = time.Now().UTC().Year()
 	}
 
-	sc := bufio.NewScanner(r)
+	sc := bufio.NewScanner(rest)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	bw := bufio.NewWriter(w)
 	defer bw.Flush()
 
 	var last time.Time
 	haveTs := false
+	var gpState gpScanState
+	inRange := func() bool {
+		if !haveTs {
+			// content before any timestamp: keep only when no lower bound
+			return from.IsZero()
+		}
+		return (from.IsZero() || !last.Before(from)) && (to.IsZero() || !last.After(to))
+	}
 
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
-		if t, ok := extractTimestamp(line, refYear); ok {
-			last = t
-			haveTs = true
-		}
-
 		keep := false
-		if !haveTs {
-			// content before any timestamp: keep only when no lower bound
-			keep = from.IsZero()
+		if gp {
+			// one physical line can hold several entries; any in range keeps it
+			for _, part := range splitGPEmbedded(strings.TrimRight(line, "\r")) {
+				gpState.add(nil, part, time.Time{}, time.Time{})
+				last, haveTs = gpState.cur, gpState.haveTime
+				keep = keep || inRange()
+			}
 		} else {
-			keep = (from.IsZero() || !last.Before(from)) && (to.IsZero() || !last.After(to))
+			if t, ok := lineTime(line, &yearHint); ok {
+				last, haveTs = t, true
+			}
+			keep = inRange()
 		}
 		if keep {
 			if numbered {

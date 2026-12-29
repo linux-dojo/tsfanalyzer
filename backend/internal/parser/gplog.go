@@ -44,6 +44,7 @@ package parser
 
 import (
 	"bufio"
+	"bytes"
 	"io"
 	"regexp"
 	"strings"
@@ -318,21 +319,36 @@ func (s *gpScanState) add(out []LogEntry, line string, from, to time.Time) []Log
 
 /* ---------- one entry point for both log families ---------- */
 
+// maxSniffBytes bounds how far headLines reads past its sample while looking
+// for the first line either parser recognises.
+const maxSniffBytes = 16 << 20
+
 // headLines reads up to n lines without consuming them from the caller's
 // point of view, by returning a reader that replays what it read.
+//
+// A rotated GlobalProtect log can open partway through a dump longer than the
+// sample. If none of the n lines belongs to either log family, reading goes on
+// to the first one that does, and that line is added to the sample: otherwise
+// the file would go to the wrong parser and lose every timestamp.
 func headLines(r io.Reader, n int) ([]string, io.Reader) {
 	br := bufio.NewReaderSize(r, 256<<10)
 	var head []string
 	var raw []byte
-	for len(head) < n {
+	known := false
+	for len(head) < n || (!known && len(raw) < maxSniffBytes) {
 		line, err := br.ReadString('\n')
 		if line != "" {
 			raw = append(raw, line...)
-			head = append(head, strings.TrimRight(line, "\r\n"))
+			text := strings.TrimRight(line, "\r\n")
+			recognised := !known && (IsGPLogLine(text) || isMonitorLogLine(text))
+			known = known || recognised
+			if len(head) < n || recognised {
+				head = append(head, text)
+			}
 		}
 		if err != nil {
 			break
 		}
 	}
-	return head, io.MultiReader(strings.NewReader(string(raw)), br)
+	return head, io.MultiReader(bytes.NewReader(raw), br)
 }

@@ -262,6 +262,42 @@ func StructureLogYear(r io.Reader, from, to time.Time, yearHint int) []LogEntry 
 	return structureLog(r, from, to, yearHint, false)
 }
 
+func parseLeadTs(s string) (time.Time, bool) {
+	t, err := time.Parse(logTsLayout, strings.ReplaceAll(s, "/", "-"))
+	return t, err == nil
+}
+
+// lineTime reads the timestamp a non-GlobalProtect line carries, if any. The
+// table and raw views both use it, so a time filter keeps the same lines in
+// either.
+//
+// Beyond a plain leading date it accepts the many other shapes parseLooseTs
+// knows: syslog, ctime, JSON "time", redis, nginx, a fixed-width row with the
+// timestamp on the right. 68 of the 327 log files in a PA-5250 archive had no
+// recognised timestamp at all without those.
+//
+// The year hint tracks rather than latches. reboot.log alternates between
+// lines that carry a year ("Unkown reboot at Wed Mar 12 08:20:21 PDT 2025")
+// and lines that do not ("UI Initiated at Mar 13 10:59:48"), and it spans
+// March 2025 to August 2026, so one year fixed for the whole file would be
+// wrong for most of it. Each year-bearing line updates the hint the year-less
+// ones use.
+func lineTime(line string, yearHint *int) (time.Time, bool) {
+	if m := leadTsRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+		return parseLeadTs(m[1] + " " + m[2])
+	}
+	t, ok := parseLooseTs(line, *yearHint)
+	if !ok {
+		return time.Time{}, false
+	}
+	if y := explicitYear(line); y != 0 {
+		*yearHint = y
+	} else if *yearHint == 0 {
+		*yearHint = t.Year()
+	}
+	return t, true
+}
+
 func structureLog(r io.Reader, from, to time.Time, yearHint int, _ bool) []LogEntry {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -274,10 +310,6 @@ func structureLog(r io.Reader, from, to time.Time, yearHint int, _ bool) []LogEn
 		inResource bool
 	)
 
-	parseTs := func(s string) (time.Time, bool) {
-		t, err := time.Parse("2006-01-02 15:04:05", strings.ReplaceAll(s, "/", "-"))
-		return t, err == nil
-	}
 	inRange := func() bool {
 		if !haveTs {
 			return from.IsZero()
@@ -299,7 +331,7 @@ func structureLog(r io.Reader, from, to time.Time, yearHint int, _ bool) []LogEn
 
 		// new block: "<ts> -0700 --- panio"
 		if m := blockHdrRe.FindStringSubmatch(trimmed); m != nil {
-			if t, ok := parseTs(m[1]); ok {
+			if t, ok := parseLeadTs(m[1]); ok {
 				ts, haveTs = t, true
 			}
 			label, sub, inResource = m[2], "", false
@@ -309,29 +341,9 @@ func structureLog(r io.Reader, from, to time.Time, yearHint int, _ bool) []LogEn
 			continue
 		}
 
-		// other logs: plain leading timestamp keeps time tracking working
-		if m := leadTsRe.FindStringSubmatch(trimmed); m != nil {
-			if t, ok := parseTs(m[1] + " " + m[2]); ok {
-				ts, haveTs = t, true
-			}
-		} else if t, ok := parseLooseTs(line, yearHint); ok {
-			// One of the many other shapes: syslog, ctime, JSON "time", redis,
-			// nginx, a fixed-width row with the timestamp on the right. 68 of
-			// the 327 log files in a PA-5250 archive had no recognised
-			// timestamp at all before this, which left them invisible to the
-			// time filter.
+		// other logs: any other timestamp keeps time tracking working
+		if t, ok := lineTime(line, &yearHint); ok {
 			ts, haveTs = t, true
-			// The hint tracks rather than latches. reboot.log alternates
-			// between lines that carry a year ("Unkown reboot at Wed Mar 12
-			// 08:20:21 PDT 2025") and lines that do not ("UI Initiated at Mar
-			// 13 10:59:48"), and it spans March 2025 to August 2026 — so one
-			// year fixed for the whole file would be wrong for most of it.
-			// Each year-bearing line updates the hint the year-less ones use.
-			if y := explicitYear(line); y != 0 {
-				yearHint = y
-			} else if yearHint == 0 {
-				yearHint = t.Year()
-			}
 		}
 
 		// section transitions
