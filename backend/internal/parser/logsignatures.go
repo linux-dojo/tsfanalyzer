@@ -10,6 +10,7 @@ package parser
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"io"
 	"regexp"
 	"sort"
@@ -35,6 +36,50 @@ type LogSignature struct {
 	// expression. It becomes a positive match plus this negative list, which
 	// is the same thing and rather easier to read.
 	Exclude *regexp.Regexp
+	// Area files the signature under a heading, and Next says what to check
+	// once it has fired. Both are optional.
+	Area string
+	Next string
+	// Redact blanks everything it matches after its first group, for findings
+	// whose text would otherwise repeat a secret.
+	Redact *regexp.Regexp
+	// Skip drops a match by its captured groups, for tests a pattern cannot
+	// express.
+	Skip func(m []string) bool
+}
+
+// matches reports whether a line is a finding for this signature.
+func (s *LogSignature) matches(line string) bool {
+	m := s.Re.FindStringSubmatch(line)
+	if m == nil || (s.Exclude != nil && s.Exclude.MatchString(line)) {
+		return false
+	}
+	return s.Skip == nil || !s.Skip(m)
+}
+
+// lineGate is the cheap test run before a signature's pattern: a line holding
+// none of these folded literals cannot match it. Empty means always try.
+type lineGate [][]byte
+
+func newLineGate(re *regexp.Regexp) lineGate {
+	q := triFromRegexp(re.String())
+	if q.Any {
+		return nil
+	}
+	var g lineGate
+	for _, o := range q.Ors {
+		g = append(g, []byte(o.lit))
+	}
+	return g
+}
+
+func (g lineGate) mayMatch(folded []byte) bool {
+	for _, lit := range g {
+		if bytes.Contains(folded, lit) {
+			return true
+		}
+	}
+	return len(g) == 0
 }
 
 // LogFinding is one matched line.
@@ -43,6 +88,8 @@ type LogFinding struct {
 	Title    string `json:"title"`
 	Severity string `json:"severity"`
 	Why      string `json:"why,omitempty"`
+	Area     string `json:"-"`
+	Next     string `json:"-"`
 	Path     string `json:"path"`
 	Line     int    `json:"line"`
 	Ts       string `json:"ts,omitempty"`
@@ -62,6 +109,8 @@ type LogFindingGroup struct {
 	Title    string `json:"title"`
 	Severity string `json:"severity"`
 	Why      string `json:"why,omitempty"`
+	Area     string `json:"area,omitempty"`
+	Next     string `json:"next,omitempty"`
 	// Pattern is the normalised shape shared by every event in the group;
 	// Sample is the first real line, which is what the reader should see.
 	Pattern string `json:"pattern"`
@@ -84,14 +133,16 @@ type LogSignatureReport struct {
 	// that is silent because it was never run is a different thing from one
 	// that ran and found nothing, and only the second is reassuring.
 	Checked map[string]int `json:"checked"`
+	// Titles names every signature that had a file to read. One in Checked but
+	// not here was never run, because the archive has none of its files.
+	Titles map[string]string `json:"titles"`
 	// Truncated marks a signature that hit the per-signature cap.
 	Truncated map[string]bool `json:"truncated,omitempty"`
 }
 
-// maxPerSignature bounds how many lines one signature retains. reboot.log
-// alone carries 29 reboots and md_apps.log over a thousand process exits, so
-// an uncapped list would bury the single line that matters. Counts stay exact
-// past the cap; only the retained examples stop growing.
+// maxPerSignature bounds how many distinct groups one signature may produce, so
+// a pattern whose matches all differ cannot fill the page. Counts within the
+// groups stay exact; maxEventsPerGroup bounds the examples each one keeps.
 const maxPerSignature = 500
 
 // maxEventsPerGroup bounds one group's detail list.
@@ -153,6 +204,7 @@ var logSignatures = []LogSignature{
 		// Go's RE2 has no lookahead, so the negative lookahead in the original
 		// is expressed by matching the status line and testing the value.
 		Re: regexp.MustCompile(`device-certificate-status:\s*(\S.*)$`),
+		Skip: func(m []string) bool { return deviceCertOKRe.MatchString(strings.TrimSpace(m[1])) },
 	},
 	{
 		ID: "ha_down", Title: "HA connection down", Severity: "critical",
@@ -264,8 +316,9 @@ func ScanLogSignatures(r io.ReadSeeker) (*LogSignatureReport, error) {
 	rep := &LogSignatureReport{
 		Checked:   map[string]int{},
 		Truncated: map[string]bool{},
+		Titles:    map[string]string{},
 	}
-	var flat []LogFinding
+	groups := newFindingGrouper()
 	for _, s := range logSignatures {
 		rep.Checked[s.ID] = 0
 	}
@@ -280,53 +333,63 @@ func ScanLogSignatures(r io.ReadSeeker) (*LogSignatureReport, error) {
 		}
 		path := normalizePath(hdr.Name)
 
-		var active []LogSignature
-		for _, s := range logSignatures {
-			if s.PathRe.MatchString(path) {
+		var active []*LogSignature
+		var gates []lineGate
+		for i := range logSignatures {
+			if s := &logSignatures[i]; s.PathRe.MatchString(path) {
 				active = append(active, s)
+				gates = append(gates, newLineGate(s.Re))
+				rep.Titles[s.ID] = s.Title
 			}
 		}
 		if len(active) == 0 {
 			continue
 		}
 
-		sc := bufio.NewScanner(tr)
+		gpTs := "" // the last agent timestamp, which continuation lines share
+		crash := gpCrashRe.MatchString(path)
+		sc := bufio.NewScanner(decodeUTF16(tr))
 		sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
+		var folded []byte
 		for n := 1; sc.Scan(); n++ {
 			line := strings.TrimRight(sc.Text(), "\r")
 			if line == "" {
 				continue
 			}
-			for _, s := range active {
-				m := s.Re.FindStringSubmatch(line)
-				if m == nil {
-					continue
-				}
-				if s.Exclude != nil && s.Exclude.MatchString(line) {
-					continue
-				}
-				// The device certificate line matches whatever its value is;
-				// only a value other than "Valid" is a finding.
-				if s.ID == "device_cert" {
-					if len(m) < 2 || deviceCertOKRe.MatchString(strings.TrimSpace(m[1])) {
-						continue
+			if crash {
+					if m := gpCrashTs.FindStringSubmatch(line); m != nil {
+						gpTs = m[1]
 					}
+				} else if t := gpLineTime(line); t != "" {
+				gpTs = t
+			}
+			folded = foldLine(folded[:0], sc.Bytes())
+			for i, s := range active {
+				if !gates[i].mayMatch(folded) || !s.matches(line) {
+					continue
 				}
 				rep.Checked[s.ID]++
-				if rep.Checked[s.ID] > maxPerSignature {
-					rep.Truncated[s.ID] = true
-					continue
+				ts := leadingTsRe.FindString(line)
+				if ts == "" {
+					ts = gpTs
 				}
-				flat = append(flat, LogFinding{
+				text := line
+				if s.Redact != nil {
+					text = s.Redact.ReplaceAllString(text, "${1}[hidden]")
+				}
+				if !groups.add(LogFinding{
 					ID: s.ID, Title: s.Title, Severity: s.Severity, Why: s.Why,
+					Area: s.Area, Next: s.Next,
 					Path: path, Line: n,
-					Ts:   leadingTsRe.FindString(line),
-					Text: trimLong(line, 400),
-				})
+					Ts:   ts,
+					Text: trimLong(text, 400),
+				}) {
+					rep.Truncated[s.ID] = true
+				}
 			}
 		}
 	}
-	rep.Groups = groupFindings(flat)
+	rep.Groups = groups.result()
 	return rep, nil
 }
 
@@ -384,7 +447,7 @@ var (
 // of its kind: the timestamp, dates, addresses and counts come out, the words
 // stay. Two lines with the same shape are the same kind of event.
 func normalizeFinding(line string) string {
-	s := normLeadRe.ReplaceAllString(strings.TrimRight(line, " \t\r"), "")
+	s := normLeadRe.ReplaceAllString(gpMessage(strings.TrimRight(line, " \t\r")), "")
 	for _, re := range normDateRes {
 		s = re.ReplaceAllString(s, "<date>")
 	}
@@ -398,51 +461,77 @@ func normalizeFinding(line string) string {
 // groupFindings collapses findings into one row per kind of event, worst
 // severity first and then by how often it happened.
 func groupFindings(fs []LogFinding) []LogFindingGroup {
-	type acc struct {
-		g     *LogFindingGroup
-		files map[string]bool
-	}
-	byKey := map[string]*acc{}
-	var order []string
-
+	g := newFindingGrouper()
 	for _, f := range fs {
-		pattern := normalizeFinding(f.Text)
-		key := f.ID + "\x00" + pattern
-		a, ok := byKey[key]
-		if !ok {
-			a = &acc{
-				g: &LogFindingGroup{
-					ID: f.ID, Title: f.Title, Severity: f.Severity, Why: f.Why,
-					Pattern: pattern, Sample: f.Text, First: f.Ts, Last: f.Ts,
-				},
-				files: map[string]bool{},
-			}
-			byKey[key] = a
-			order = append(order, key)
+		g.add(f)
+	}
+	return g.result()
+}
+
+type findingAcc struct {
+	g     *LogFindingGroup
+	files map[string]bool
+}
+
+// findingGrouper groups findings as they are found, so counts stay exact
+// without holding every matched line.
+type findingGrouper struct {
+	byKey map[string]*findingAcc
+	order []string
+	perID map[string]int // groups so far, per signature
+}
+
+func newFindingGrouper() *findingGrouper {
+	return &findingGrouper{byKey: map[string]*findingAcc{}, perID: map[string]int{}}
+}
+
+// add files one finding, and reports false if it was dropped because its
+// signature already has maxPerSignature groups.
+func (fg *findingGrouper) add(f LogFinding) bool {
+	pattern := normalizeFinding(f.Text)
+	key := f.ID + "\x00" + pattern
+	a, ok := fg.byKey[key]
+	if !ok {
+		if fg.perID[f.ID] >= maxPerSignature {
+			return false
 		}
-		a.g.Count++
-		if f.Ts != "" {
-			if a.g.First == "" || f.Ts < a.g.First {
-				a.g.First = f.Ts
-			}
-			if f.Ts > a.g.Last {
-				a.g.Last = f.Ts
-			}
+		fg.perID[f.ID]++
+		a = &findingAcc{
+			g: &LogFindingGroup{
+				ID: f.ID, Title: f.Title, Severity: f.Severity, Why: f.Why,
+				Area: f.Area, Next: f.Next,
+				Pattern: pattern, Sample: f.Text, First: f.Ts, Last: f.Ts,
+			},
+			files: map[string]bool{},
 		}
-		if !a.files[f.Path] {
-			a.files[f.Path] = true
-			a.g.Files = append(a.g.Files, f.Path)
+		fg.byKey[key] = a
+		fg.order = append(fg.order, key)
+	}
+	a.g.Count++
+	if f.Ts != "" {
+		if a.g.First == "" || f.Ts < a.g.First {
+			a.g.First = f.Ts
 		}
-		if len(a.g.Events) < maxEventsPerGroup {
-			a.g.Events = append(a.g.Events, f)
-		} else {
-			a.g.Truncated = true
+		if f.Ts > a.g.Last {
+			a.g.Last = f.Ts
 		}
 	}
+	if !a.files[f.Path] {
+		a.files[f.Path] = true
+		a.g.Files = append(a.g.Files, f.Path)
+	}
+	if len(a.g.Events) < maxEventsPerGroup {
+		a.g.Events = append(a.g.Events, f)
+	} else {
+		a.g.Truncated = true
+	}
+	return true
+}
 
-	out := make([]LogFindingGroup, 0, len(order))
-	for _, k := range order {
-		out = append(out, *byKey[k].g)
+func (fg *findingGrouper) result() []LogFindingGroup {
+	out := make([]LogFindingGroup, 0, len(fg.order))
+	for _, k := range fg.order {
+		out = append(out, *fg.byKey[k].g)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if a, b := SeverityRank(out[i].Severity), SeverityRank(out[j].Severity); a != b {

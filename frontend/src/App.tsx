@@ -631,14 +631,19 @@ function GpAnomaliesTab({ fileId, portal, setPortal, onOpenLine }: GpTabProps) {
     <div className="gp-anomalies">
       <h2>Anomalies</h2>
       <GpPortalPicker portals={data.portals} portal={portal} setPortal={setPortal} />
-      {(sig?.groups?.length ?? 0) > 0 && (
-        <SignatureFindings sig={sig} err={null} onOpenLine={onOpenLine ?? (() => {})} />
+      {sig && (
+        <>
+          <p className="muted">
+            Known problems found in the agent&rsquo;s logs. These cover the whole bundle, whichever
+            portal is selected.
+          </p>
+          <SignatureFindings sig={sig} err={null} onOpenLine={onOpenLine ?? (() => {})} />
+        </>
       )}
       <GpCertAnomaly facts={data.facts} portal={portal} />
       <p className="muted">
         Repeated failures across {attempts.length} attempt{attempts.length === 1 ? "" : "s"},
-        grouped by cause. Further agent-specific signatures — HIP rejections and
-        client-config mismatches — are still to be added.
+        grouped by cause.
       </p>
       <table className="gp-gw-table">
         <thead>
@@ -2442,6 +2447,8 @@ interface LogFindingGroup {
   title: string;
   severity: string;
   why?: string;
+  area?: string;
+  next?: string; // what to check once this has fired
   pattern: string;
   sample: string;
   count: number;
@@ -2454,6 +2461,8 @@ interface LogFindingGroup {
 interface LogSignatureReport {
   groups: LogFindingGroup[];
   checked: Record<string, number>;
+  /* the signatures that had a file to read; the rest were never run */
+  titles?: Record<string, string>;
   truncated?: Record<string, boolean>;
 }
 
@@ -2532,7 +2541,9 @@ function SignatureFindings({
 
   const groups = sig.groups ?? [];
   const withHits = new Set(groups.map((g) => g.id));
-  const clean = Object.keys(sig.checked ?? {}).filter((id) => !withHits.has(id));
+  const titles = sig.titles ?? {};
+  const clean = Object.keys(titles).filter((id) => !withHits.has(id));
+  const notRun = Object.keys(sig.checked ?? {}).length - Object.keys(titles).length;
   const totals = groups.reduce(
     (acc, g) => { acc[g.severity] = (acc[g.severity] ?? 0) + g.count; return acc; },
     {} as Record<string, number>
@@ -2543,7 +2554,7 @@ function SignatureFindings({
       <div className="sig-list">
         {groups.length === 0 ? (
           <p className="muted">
-            None of the {Object.keys(sig.checked ?? {}).length} signature checks matched.
+            None of the {Object.keys(titles).length} signature checks matched.
           </p>
         ) : (
           <>
@@ -2575,7 +2586,10 @@ function SignatureFindings({
                     title="Show every matching line"
                   >
                     <td><span className={"sev-chip sev-" + g.severity}>{g.severity}</span></td>
-                    <td>{g.title}</td>
+                    <td>
+                      {g.title}
+                      {g.area && <div className="muted sig-area">{g.area}</div>}
+                    </td>
                     <td className="sig-text">{g.pattern}</td>
                     <td className="sig-num">{g.count.toLocaleString()}</td>
                     <td className="sig-ts">{g.first || "—"}</td>
@@ -2587,7 +2601,16 @@ function SignatureFindings({
           </>
         )}
         {clean.length > 0 && (
-          <p className="muted sig-clean">Checked and clean: {clean.join(", ")}.</p>
+          <details className="muted sig-clean">
+            <summary>{clean.length} other check{clean.length === 1 ? "" : "s"} ran and found nothing</summary>
+            {clean.map((id) => titles[id]).sort().join(" · ")}
+          </details>
+        )}
+        {notRun > 0 && (
+          <p className="muted sig-clean">
+            {notRun} check{notRun === 1 ? " was" : "s were"} not run, because this archive has none of
+            the files {notRun === 1 ? "it reads" : "they read"}.
+          </p>
         )}
       </div>
 
@@ -2601,6 +2624,7 @@ function SignatureFindings({
             </button>
           </header>
           {open.why && <p className="sig-why">{open.why}</p>}
+          {open.next && <p className="sig-why"><strong>Check next:</strong> {open.next}</p>}
           <table className="kv">
             <tbody>
               <tr><th>Events</th><td>{open.count.toLocaleString()}</td></tr>

@@ -1176,3 +1176,5 @@ td button { border: 0; background: #fdecea; color: #c0392b; padding: 5px 10px; b
 .gp-note-text { font-family: ui-monospace, monospace; color: #26313f; }
 /* the terminal stage reads as an end, not another step */
 .gp-cell-failed { background: #d24444; }
+
+.sig-area { font-size: 11px; }

@@ -17,14 +17,8 @@ func scanLines(path string, lines ...string) ([]LogFinding, map[string]int) {
 			continue
 		}
 		for n, line := range lines {
-			m := s.Re.FindStringSubmatch(line)
-			if m == nil {
+			if !s.matches(line) {
 				continue
-			}
-			if s.ID == "device_cert" {
-				if len(m) < 2 || deviceCertOKRe.MatchString(strings.TrimSpace(m[1])) {
-					continue
-				}
 			}
 			checked[s.ID]++
 			found = append(found, LogFinding{

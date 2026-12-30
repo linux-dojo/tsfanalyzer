@@ -49,8 +49,21 @@ decided by the file's magic bytes rather than its extension, so the index, searc
 and every parser see one container format.
 
 **GP tabs:** Overview · Connection · Authentication · HIP & Network · Log Files ·
-Anomalies. Overview, Connection and Log Files are implemented; the other three are
-scaffolded.
+Anomalies.
+
+#### Known problems in agent logs
+
+The Anomalies tab scans the agent's logs for about sixty known faults, from service
+crashes and driver errors through DNS, certificates and sign-in to tunnel drops, HIP and
+the explicit proxy. Each finding gives its count, the first and last time it was seen,
+what it means and what to check next, including on the firewall. Clicking a line opens
+the log there.
+
+The catalogue is `backend/internal/parser/gpsignatures.go`. A pattern has to match the
+fault and not the healthy line that resembles it, so `gpsignatures_test.go` holds an
+example of each fault and a list of healthy lines that must stay quiet. Add to both when
+adding a signature. The macOS wording was checked against a real 6.3.3 collection; the
+Windows, Linux and iOS wording has not been.
 
 #### Connection flow
 
