@@ -862,6 +862,9 @@ function GpAuthTab({ fileId, portal, setPortal }: GpTabProps) {
   const all = portal ? data.auth.filter((r) => r.portal === portal) : data.auth;
   const failed = all.filter((r) => r.outcome === "failed").length;
   const sso = all.filter((r) => r.single_sign_on).length;
+  /* Rows whose log lines never named a portal match no selection, so say they
+     exist rather than let the per-portal counts silently fall short. */
+  const unnamed = portal ? data.auth.filter((r) => !r.portal).length : 0;
 
   return (
     <div className="gp-auth">
@@ -876,6 +879,12 @@ function GpAuthTab({ fileId, portal, setPortal }: GpTabProps) {
             title="The portal prompted and the gateway accepted the cookie it issued, so the user was not asked twice."
           >
             {sso} single sign-on
+          </span>
+        )}
+        {unnamed > 0 && (
+          <span className="muted">
+            {unnamed} more could not be tied to a portal; choose All portals to see{" "}
+            {unnamed === 1 ? "it" : "them"}.
           </span>
         )}
       </div>
@@ -948,7 +957,11 @@ function GpAuthTab({ fileId, portal, setPortal }: GpTabProps) {
           ))}
           {rows.length === 0 && (
             <tr><td colSpan={7} className="muted">
-              {all.length === 0 ? "No authentication recorded in this bundle." : "Nothing matches."}
+              {all.length > 0
+                ? "Nothing matches."
+                : portal
+                ? "No authentication recorded for this portal."
+                : "No authentication recorded in this bundle."}
             </td></tr>
           )}
         </tbody>

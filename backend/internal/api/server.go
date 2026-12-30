@@ -413,6 +413,8 @@ func (s *Server) parseArchive(rec store.TechSupportFile) string {
 			}
 			fg.Close()
 		}
+		// the portal selector filters these by address, so they must agree
+		rep.Portals = parser.ReconcileGPPortals(rep.Portals, rep.Attempts, rep.Gateways)
 		// derived from the attempts, so the Authentication and Connection views
 		// can never disagree
 		rep.Auth = parser.GPAuthEvents(rep.Attempts)

@@ -190,6 +190,11 @@ func attemptsFromState(lines []stateLine) []GPAttempt {
 	var lastState string
 	reasonRank := reasonNone
 
+	// next is the portal named for a cycle that has not opened yet, and
+	// lastPortal the one most recently used, which a reconnect belongs to.
+	var next gpPortalMention
+	var lastPortal string
+
 	closeAttempt := func(end time.Time) {
 		if cur == nil {
 			return
@@ -206,7 +211,53 @@ func attemptsFromState(lines []stateLine) []GPAttempt {
 
 	open := func(l stateLine, trigger string) {
 		closeAttempt(l.ts)
-		cur = &GPAttempt{Start: l.ts, Trigger: trigger}
+		cur = &GPAttempt{Start: l.ts, Trigger: trigger, Portal: next.Portal, User: next.User}
+		if cur.Portal == "" && trigger == "reconnect" {
+			cur.Portal = lastPortal
+		}
+		next = gpPortalMention{}
+	}
+
+	// identify records who and where: the portal, user, gateway and sign-in
+	// method. Every per-portal view filters on what is set here.
+	identify := func(msg string) {
+		if m, ok := gpNamedPortal(msg); ok {
+			lastPortal = m.Portal
+			switch {
+			case m.Upcoming && (cur == nil || seenStage[StagePortalPrelogin]):
+				// The open attempt has had its pre-login, so this line is
+				// setting up the one after it, possibly at another portal.
+				next = m
+			case m.Upcoming:
+				cur.Portal, cur.User = m.Portal, m.User
+			case cur != nil:
+				if cur.Portal == "" {
+					cur.Portal = m.Portal
+				}
+				if m.User != "" {
+					cur.User = m.User
+				}
+			}
+			return
+		}
+		if cur == nil {
+			return
+		}
+		if m := gpPreloginGatewayRe.FindStringSubmatch(msg); m != nil {
+			cur.Gateway = m[1]
+		} else if m := gpTunnelGatewayRe.FindStringSubmatch(msg); m != nil {
+			cur.Gateway = strings.TrimSuffix(m[1], ".")
+		} else if m := gpAuthMethodRe.FindStringSubmatch(msg); m != nil {
+			method := strings.ToLower(m[2])
+			if method == "credential" {
+				method = "credentials"
+			}
+			if strings.EqualFold(m[1], "portal") {
+				cur.PortalAuth = method
+			} else {
+				cur.GatewayAuth = method
+			}
+		}
 	}
 
 	for i, l := range lines {
@@ -265,6 +316,7 @@ func attemptsFromState(lines []stateLine) []GPAttempt {
 			continue
 		}
 
+		identify(l.msg)
 		if cur == nil {
 			continue
 		}
@@ -408,6 +460,13 @@ func finishStateAttempt(a *GPAttempt, connected bool, lastState string) {
 		for i := range a.Stages {
 			if a.Stages[i].Stage == a.StopAt && a.Stages[i].Status != "ok" {
 				a.Stages[i].Status = "failed"
+			}
+			// "ok" above is inferred from a later stage having been reached,
+			// and Portal Processing is logged before the sign-in it counts as
+			// later than. The agent saying the sign-in failed outranks that.
+			if a.Stages[i].Stage == a.FailStage &&
+				strings.Contains(strings.ToLower(a.Reason), "authentication failed") {
+				a.Stages[i].Status, a.Stages[i].Detail = "failed", a.Reason
 			}
 		}
 	default:

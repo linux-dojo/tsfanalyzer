@@ -582,10 +582,11 @@ func methodLabel(m string) string {
 		return "SAML (browser)"
 	case "cookie":
 		return "cookie reuse"
-	case "credentials":
-		return "credentials"
+	case "saml":
+		return "SAML"
 	}
-	return ""
+	// "credentials", or a method this has no better name for
+	return m
 }
 
 // GPAuthEvents flattens the attempts into one row per authentication, which is
@@ -780,11 +781,13 @@ func ExtractGPGateways(r io.ReadSeeker) (*GPGatewaySelection, error) {
 		gwListRe, gwEntryRe, gwPriorityRe, gwRegionBadRe, gwRegionPrioRe,
 		gwTCPRe, gwSelTypeRe, gwBestRe, gwCountRe, gwIntCntRe, gwEmptyRe,
 		gwScoreLineRe,
-		// Not a gateway line, but it names the portal the following gateways
-		// belong to. Filtering it out here is what left them unattributed.
-		gpReqPortalRe,
 	}
-	byAge := map[int][]string{}
+	type gwLine struct {
+		ts   time.Time
+		text string
+		gps  bool
+	}
+	byAge := map[int][]gwLine{}
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -809,14 +812,23 @@ func ExtractGPGateways(r io.ReadSeeker) (*GPGatewaySelection, error) {
 		}
 		sc := bufio.NewScanner(tr)
 		sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
+		var ts time.Time
 		for sc.Scan() {
 			line := strings.TrimRight(sc.Text(), "\r")
-			for _, re := range interesting {
-				if re.MatchString(line) {
-					byAge[age] = append(byAge[age], line)
-					break
-				}
+			// Not gateway lines, but they name the portal the following
+			// gateways belong to. Dropping them leaves those unattributed.
+			_, keep := gpNamedPortal(line)
+			keep = keep && isGPS
+			for i := 0; !keep && i < len(interesting); i++ {
+				keep = interesting[i].MatchString(line)
 			}
+			if !keep {
+				continue
+			}
+			if t, _, ok := gpTraceParts(line); ok {
+				ts = t
+			}
+			byAge[age] = append(byAge[age], gwLine{ts: ts, text: line, gps: isGPS})
 		}
 	}
 
@@ -833,12 +845,26 @@ func ExtractGPGateways(r io.ReadSeeker) (*GPGatewaySelection, error) {
 		}
 	}
 
+	// Then by time. The event log is one file covering every PanGPS rotation,
+	// and its scoring lines have to land in the round they scored: read in one
+	// block they all went to the last round, whichever portal that was.
+	var lines []gwLine
+	for _, age := range ages {
+		lines = append(lines, byAge[age]...)
+	}
+	sort.SliceStable(lines, func(i, j int) bool {
+		if !lines[i].ts.Equal(lines[j].ts) {
+			return lines[i].ts.Before(lines[j].ts)
+		}
+		return lines[i].gps && !lines[j].gps
+	})
+
 	sel := &GPGatewaySelection{Gateways: []GPGateway{}}
 	sawEmpty := false
 	regionByName := map[string]string{}
 
 	// The portal in force. Gateway lines carry no portal of their own, so they
-	// inherit the last portal a pre-login was sent to.
+	// inherit the last portal the service named.
 	curPortal := ""
 
 	// per-round state, reset whenever a new gateway list is parsed
@@ -899,116 +925,118 @@ func ExtractGPGateways(r io.ReadSeeker) (*GPGatewaySelection, error) {
 		return g
 	}
 
-	for _, age := range ages {
-		for _, line := range byAge[age] {
-			switch {
-			case gpReqPortalRe.MatchString(line) && gpPreloginSentRe.MatchString(line):
-				curPortal = gpReqPortalRe.FindStringSubmatch(line)[1]
+	for _, l := range lines {
+		line := l.text
+		if l.gps {
+			if m, ok := gpNamedPortal(line); ok {
+				curPortal = m.Portal
+				continue
+			}
+		}
+		switch {
+		case gwListRe.MatchString(line):
+			resetRound()
 
-			case gwListRe.MatchString(line):
-				resetRound()
+		case gwEntryRe.MatchString(line):
+			m := gwEntryRe.FindStringSubmatch(line)
+			g := get(m[1])
+			g.Name, g.IPv4, g.IPv6 = m[2], m[3], m[4]
 
-			case gwEntryRe.MatchString(line):
-				m := gwEntryRe.FindStringSubmatch(line)
-				g := get(m[1])
-				g.Name, g.IPv4, g.IPv6 = m[2], m[3], m[4]
+		case gwPriorityRe.MatchString(line):
+			m := gwPriorityRe.FindStringSubmatch(line)
+			g := get(m[2])
+			if p, err := strconv.Atoi(m[3]); err == nil {
+				g.Priority = &p
+			}
+			man := m[4] == "1"
+			g.Manual = &man
+			g.Internal = strings.EqualFold(m[1], "internal")
+			yes := true
+			g.RegionMatch = &yes // until a mismatch line says otherwise
+			if lastTCP != nil {
+				g.TCPMillis = lastTCP
+				lastTCP = nil
+			}
 
-			case gwPriorityRe.MatchString(line):
-				m := gwPriorityRe.FindStringSubmatch(line)
-				g := get(m[2])
-				if p, err := strconv.Atoi(m[3]); err == nil {
+		case gwRegionBadRe.MatchString(line):
+			// applies to the gateway named on the preceding priority line
+			m := gwRegionBadRe.FindStringSubmatch(line)
+			if len(order) > 0 {
+				g := byFQDN[order[len(order)-1]]
+				no := false
+				g.RegionMatch = &no
+				if p, err := strconv.Atoi(m[1]); err == nil {
 					g.Priority = &p
 				}
-				man := m[4] == "1"
-				g.Manual = &man
-				g.Internal = strings.EqualFold(m[1], "internal")
-				yes := true
-				g.RegionMatch = &yes // until a mismatch line says otherwise
-				if lastTCP != nil {
-					g.TCPMillis = lastTCP
-					lastTCP = nil
-				}
-
-			case gwRegionBadRe.MatchString(line):
-				// applies to the gateway named on the preceding priority line
-				m := gwRegionBadRe.FindStringSubmatch(line)
-				if len(order) > 0 {
-					g := byFQDN[order[len(order)-1]]
-					no := false
-					g.RegionMatch = &no
-					if p, err := strconv.Atoi(m[1]); err == nil {
-						g.Priority = &p
-					}
-				}
-
-			case gwRegionPrioRe.MatchString(line):
-				m := gwRegionPrioRe.FindStringSubmatch(line)
-				regionByName[m[1]] = m[2]
-
-			case gwTCPRe.MatchString(line):
-				m := gwTCPRe.FindStringSubmatch(line)
-				if v, err := strconv.Atoi(m[1]); err == nil {
-					lastTCP = &v
-				}
-
-			case gwSelTypeRe.MatchString(line):
-				sel.Type = strings.ToLower(gwSelTypeRe.FindStringSubmatch(line)[1])
-
-			case gwBestRe.MatchString(line):
-				sel.Best = gwBestRe.FindStringSubmatch(line)[1]
-
-			case gwCountRe.MatchString(line):
-				m := gwCountRe.FindStringSubmatch(line)
-				if v, err := strconv.Atoi(m[1]); err == nil {
-					sel.ExternalCnt = &v
-				}
-				if v, err := strconv.Atoi(m[2]); err == nil {
-					sel.CutoffSecs = &v
-				}
-
-			case gwIntCntRe.MatchString(line):
-				m := gwIntCntRe.FindStringSubmatch(line)
-				if v, err := strconv.Atoi(m[1]); err == nil {
-					sel.InternalCnt = &v
-				}
-
-			case gwScoreLineRe.MatchString(line):
-				// The compact line is the whole comparison, so it replaces
-				// whatever the round had gathered by name.
-				scores := parseGatewayScoreLine(gwScoreLineRe.FindStringSubmatch(line)[1])
-				if len(scores) == 0 {
-					break
-				}
-				byName := map[string]*GPGateway{}
-				for _, f := range order {
-					if n := byFQDN[f].Name; n != "" {
-						byName[strings.ToLower(n)] = byFQDN[f]
-					}
-				}
-				bestWeight := 0
-				bestName := ""
-				for i, s := range scores {
-					g, ok := byName[strings.ToLower(s.name)]
-					if !ok {
-						// scored but never listed by FQDN: keep it under its
-						// display name rather than lose it
-						g = get(s.name)
-						g.Name = s.name
-					}
-					p, tcp, ssl, w := s.priority, s.tcp, s.ssl, s.weight
-					g.Priority, g.TCPMillis, g.SSLMillis, g.Weight = &p, &tcp, &ssl, &w
-					if i == 0 || w < bestWeight {
-						bestWeight, bestName = w, g.FQDN
-					}
-				}
-				// lower weight wins; only fill Best if nothing more explicit said so
-				if sel.Best == "" && bestName != "" {
-					sel.Best = bestName
-				}
-
-			case gwEmptyRe.MatchString(line):
-				sawEmpty = true
 			}
+
+		case gwRegionPrioRe.MatchString(line):
+			m := gwRegionPrioRe.FindStringSubmatch(line)
+			regionByName[m[1]] = m[2]
+
+		case gwTCPRe.MatchString(line):
+			m := gwTCPRe.FindStringSubmatch(line)
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				lastTCP = &v
+			}
+
+		case gwSelTypeRe.MatchString(line):
+			sel.Type = strings.ToLower(gwSelTypeRe.FindStringSubmatch(line)[1])
+
+		case gwBestRe.MatchString(line):
+			sel.Best = gwBestRe.FindStringSubmatch(line)[1]
+
+		case gwCountRe.MatchString(line):
+			m := gwCountRe.FindStringSubmatch(line)
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				sel.ExternalCnt = &v
+			}
+			if v, err := strconv.Atoi(m[2]); err == nil {
+				sel.CutoffSecs = &v
+			}
+
+		case gwIntCntRe.MatchString(line):
+			m := gwIntCntRe.FindStringSubmatch(line)
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				sel.InternalCnt = &v
+			}
+
+		case gwScoreLineRe.MatchString(line):
+			// The compact line is the whole comparison, so it replaces
+			// whatever the round had gathered by name.
+			scores := parseGatewayScoreLine(gwScoreLineRe.FindStringSubmatch(line)[1])
+			if len(scores) == 0 {
+				break
+			}
+			byName := map[string]*GPGateway{}
+			for _, f := range order {
+				if n := byFQDN[f].Name; n != "" {
+					byName[strings.ToLower(n)] = byFQDN[f]
+				}
+			}
+			bestWeight := 0
+			bestName := ""
+			for i, s := range scores {
+				g, ok := byName[strings.ToLower(s.name)]
+				if !ok {
+					// scored but never listed by FQDN: keep it under its
+					// display name rather than lose it
+					g = get(s.name)
+					g.Name = s.name
+				}
+				p, tcp, ssl, w := s.priority, s.tcp, s.ssl, s.weight
+				g.Priority, g.TCPMillis, g.SSLMillis, g.Weight = &p, &tcp, &ssl, &w
+				if i == 0 || w < bestWeight {
+					bestWeight, bestName = w, g.FQDN
+				}
+			}
+			// lower weight wins; only fill Best if nothing more explicit said so
+			if sel.Best == "" && bestName != "" {
+				sel.Best = bestName
+			}
+
+		case gwEmptyRe.MatchString(line):
+			sawEmpty = true
 		}
 	}
 
