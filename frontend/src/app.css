@@ -419,7 +419,7 @@ select {
 .viewer-files button.active { background: #2f6fed; color: #fff; }
 .viewer-pane { flex: 1; min-width: 0; display: flex; padding: 12px; }
 /* the log fills whatever height its toolbar leaves, even when that wraps */
-.viewer-slot { flex-basis: 0; min-width: 0; }
+.viewer-slot { display: flex; flex-basis: 0; min-width: 0; }
 .viewer-slot .log-block { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .viewer-slot .vt-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .viewer-slot .vt-body { flex: 1; height: auto; min-height: 0; }

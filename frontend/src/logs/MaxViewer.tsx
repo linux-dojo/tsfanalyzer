@@ -111,14 +111,13 @@ export function MaxViewer({
           ))}
         </aside>
         <div className="viewer-pane" ref={paneRef}>
-          {/* every file stays mounted; which ones show, and on which side, is
-              only a matter of style */}
-          {items.map((it) => (
+          {/* Only the files on screen are mounted: each one holds every row of
+              its page. The rest keep their place and search in FileViewState. */}
+          {items.filter((it) => it === active || it === split).map((it) => (
             <div
               key={it.path}
               className="viewer-slot"
               style={{
-                display: it === active || it === split ? "flex" : "none",
                 order: it === split ? 3 : 1,
                 flexGrow: !split ? 1 : it === split ? 1 - layout.ratio : layout.ratio,
               }}

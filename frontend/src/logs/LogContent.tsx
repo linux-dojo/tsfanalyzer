@@ -7,7 +7,7 @@ import { parseLineQuery } from "./query";
 import type { SearchMode } from "./query";
 import { fileViewFor } from "./state";
 import type { LogEntryRow, ViewItem } from "./types";
-import { nextMatch, useLogSearch } from "./useLogSearch";
+import { nextMatch, useLogSearch, useSettled } from "./useLogSearch";
 import type { LogSearch } from "./useLogSearch";
 
 const ROW_H = 22; // px, fixed row height for virtualization
@@ -15,6 +15,7 @@ const PAGE_LIMIT = 50000; // lines per server page (matches backend)
 const ROW_PAD = 12; // px either side of a row; with COL_GAP, matches app.css
 const COL_GAP = 14;
 const MIN_MSG_COLS = 20; // narrower than this, the table scrolls sideways
+const FILTER_DELAY_MS = 200; // filtering a full page on every keystroke lags typing
 const MAX_AUTO_LABEL = 34; // characters; longer labels need a drag
 
 interface FlatRow {
@@ -107,10 +108,13 @@ function measureChar(host: HTMLElement): number {
 
 /* How many matches there are, and how far that number can be trusted. The page
    count is shown separately when it differs, so a small number on screen is
-   never mistaken for the file's total. */
-function SearchStatus({ search, onPage, ranged }: { search: LogSearch; onPage: number; ranged: boolean }) {
+   never mistaken for the file's total. It is null until the page has been
+   filtered by what is in the box. */
+function SearchStatus({ search, onPage, ranged }: { search: LogSearch; onPage: number | null; ranged: boolean }) {
   const where = ranged ? "in time range" : "in file";
-  const page = <span className="log-search-count log-search-page">{onPage.toLocaleString()} on this page</span>;
+  const page = onPage !== null && (
+    <span className="log-search-count log-search-page">{onPage.toLocaleString()} on this page</span>
+  );
   if (search.state === "idle") return page;
   if (search.state === "searching") {
     return <><span className="log-search-count">searching…</span>{page}</>;
@@ -177,7 +181,8 @@ export function LogContent({
   // "filter" shows only what matched; "highlight" shows the whole log with the
   // matches marked, for reading a hit among the lines around it
   const [show, setShow] = useState(view.show);
-  const query = useMemo(() => parseLineQuery(q, mode), [q, mode]);
+  const settledQ = useSettled(q, FILTER_DELAY_MS);
+  const query = useMemo(() => parseLineQuery(settledQ, mode), [settledQ, mode]);
 
   // the line being pointed at; a new object each time, so asking for the same
   // line twice scrolls to it twice
@@ -602,7 +607,7 @@ export function LogContent({
           </select>
           {!query.empty && (
             <>
-              <SearchStatus search={search} onPage={matchCount} ranged={Boolean(from || to)} />
+              <SearchStatus search={search} onPage={settledQ === q ? matchCount : null} ranged={Boolean(from || to)} />
               {search.state !== "idle" && (
                 <>
                   <button className="view-toggle" title="Previous match in this file"

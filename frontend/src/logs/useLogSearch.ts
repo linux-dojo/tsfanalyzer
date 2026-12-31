@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { asServerQuery } from "./query";
 import type { SearchMode } from "./query";
 
@@ -38,7 +38,11 @@ export function useLogSearch(
     setAttempt((n) => n + 1);
   }, []);
 
+  // a search already there when the file is shown is not being typed
+  const opening = useRef(true);
   useEffect(() => {
+    const delay = opening.current ? 0 : DEBOUNCE_MS;
+    opening.current = false;
     setAnswer(null);
     if (!url) return;
     const ac = new AbortController();
@@ -52,7 +56,7 @@ export function useLogSearch(
       } catch (e) {
         if (!ac.signal.aborted) setAnswer({ url, error: (e as Error).message || "search failed" });
       }
-    }, DEBOUNCE_MS);
+    }, delay);
     return () => {
       clearTimeout(timer);
       ac.abort();
@@ -70,4 +74,18 @@ export function nextMatch(lines: number[], from: number, dir: 1 | -1): number | 
   if (dir === 1) return lines.find((l) => l > from) ?? lines[0];
   for (let i = lines.length - 1; i >= 0; i--) if (lines[i] < from) return lines[i];
   return lines[lines.length - 1];
+}
+
+/* A value once it has stopped changing. Clearing it takes effect at once. */
+export function useSettled(value: string, ms: number): string {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    if (value === "") {
+      setSettled("");
+      return;
+    }
+    const timer = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(timer);
+  }, [value, ms]);
+  return value === "" ? "" : settled;
 }
