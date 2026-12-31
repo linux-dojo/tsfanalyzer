@@ -805,7 +805,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleMatches gives the line numbers where a query matches in one file,
-// within the same from/to range the content endpoint takes.
+// within the same from/to range the content endpoint takes. As there,
+// ?format=structured means the table's rows rather than the raw lines.
 func (s *Server) handleMatches(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rec, err := s.store.Get(id)
@@ -853,7 +854,12 @@ func (s *Server) handleMatches(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), searchDeadline)
 	defer cancel()
-	res, err := parser.MatchLines(ctx, entry, q, from, to)
+	var res *parser.LineMatches
+	if r.URL.Query().Get("format") == "structured" {
+		res, err = parser.MatchRows(ctx, entry, q, r.URL.Query().Get("regex") == "1", from, to)
+	} else {
+		res, err = parser.MatchLines(ctx, entry, q, from, to)
+	}
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "search failed: "+err.Error())
 		return

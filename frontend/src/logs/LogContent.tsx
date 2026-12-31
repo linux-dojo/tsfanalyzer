@@ -210,7 +210,7 @@ export function LogContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jump, view]);
 
-  const search = useLogSearch(fileId, path, q, mode, from, to);
+  const search = useLogSearch(fileId, path, q, mode, from, to, structured);
   const canStep = search.state === "done" && search.lines.length > 0;
   const gotoMatch = (dir: 1 | -1) => {
     if (search.state !== "done") return;

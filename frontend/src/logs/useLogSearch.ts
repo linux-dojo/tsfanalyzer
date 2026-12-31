@@ -23,12 +23,19 @@ const DEBOUNCE_MS = 400;
    belongs to and is only ever given back for that request: once the query,
    file or range changes, the old count is gone in the same render. */
 export function useLogSearch(
-  fileId: string, path: string, q: string, mode: SearchMode, from: string, to: string
+  fileId: string, path: string, q: string, mode: SearchMode, from: string, to: string,
+  structured: boolean
 ): LogSearch {
   const trimmed = q.trim();
   const params = new URLSearchParams({ path, q: asServerQuery(trimmed, mode) });
   if (from) params.set("from", from);
   if (to) params.set("to", to);
+  // The table and the raw text have different rows, so the server is told
+  // which is on screen: what it counts has to be what the filter shows.
+  if (structured) {
+    params.set("format", "structured");
+    if (mode === "regex") params.set("regex", "1");
+  }
   const url = trimmed.length < 2 ? null : `/api/v1/files/${fileId}/matches?${params.toString()}`;
 
   const [answer, setAnswer] = useState<{ url: string; matches?: FileMatches; error?: string } | null>(null);

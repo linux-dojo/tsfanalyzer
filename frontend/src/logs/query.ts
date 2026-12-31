@@ -138,12 +138,11 @@ export function parseSeparator(arg: string): { re: RegExp | null; shown: string;
 
 export const SEP_FLAG_RE = /^-F\s*('[^']*'|"[^"]*"|\S+)\s*/;
 
-/* accepts the shapes counters appear in: "4523", "4523,", "1400000kB", "85%" */
+/* accepts the shapes counters appear in: "4523", "4523,", "1400000kB", "85%".
+   An IP address, date or range is not a number, as in parseFieldNumber. */
 export function fieldNumber(s: string): number | null {
-  const m = /^[+-]?[\d.]+/.exec(s.trim());
-  if (!m) return null;
-  const v = parseFloat(m[0].replace(/[.+-]+$/, ""));
-  return Number.isFinite(v) ? v : null;
+  const run = /^[\d.+-]*/.exec(s.trim())![0].replace(/[.+-]+$/, "");
+  return /^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(run) ? parseFloat(run) : null;
 }
 
 export interface FieldCond {

@@ -148,3 +148,60 @@ func TestOpenEntryReadsBlobOrArchive(t *testing.T) {
 		}
 	}
 }
+
+func matchRows(t *testing.T, log, query string, regex bool, from, to time.Time) *LineMatches {
+	t.Helper()
+	res, err := MatchRows(context.Background(), strings.NewReader(log), query, regex, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+const rowsLog = "P3094-T64395 08/24/2026 15:10:00:100 Error(4036): cannot open\n" +
+	"  continued\n" +
+	"P3094-T64395 08/24/2026 15:10:05:100 Info (4036): enforcer error 7\n" +
+	"P3094-T64395 08/24/2026 15:10:09:100 Info (4036): enforcer fine 90\n"
+
+// A continuation row shows its entry's label, so it matches in the table
+// although its raw line does not.
+func TestMatchRowsMatchesWhatTheTableShows(t *testing.T) {
+	var none time.Time
+	if got := matchLines(t, rowsLog, "error", none, none).Lines; !reflect.DeepEqual(got, []int{1, 3}) {
+		t.Errorf("raw: got %v", got)
+	}
+	for _, c := range []struct {
+		q     string
+		regex bool
+		want  []int
+	}{
+		{"error", false, []int{1, 2, 3}},
+		{"NOT error", false, []int{4}},
+		{"/^enforcer/", true, []int{3, 4}}, // past the P-T tag
+		{"/^P3094/", true, []int{1, 3, 4}},
+		{"/^2026/", true, []int{1, 2, 3, 4}},
+		{"/^enforcer/", false, []int{}}, // as the viewer's search mode does
+		{"/enforcer/ | $3 > 10", true, []int{4}},
+	} {
+		if got := matchRows(t, rowsLog, c.q, c.regex, none, none); !reflect.DeepEqual(got.Lines, c.want) || got.Total != len(c.want) {
+			t.Errorf("%s regex=%v: got %v, want %v", c.q, c.regex, got.Lines, c.want)
+		}
+	}
+	got := matchRows(t, rowsLog, "error", false, at("2026-08-24 15:10:05"), none)
+	if !reflect.DeepEqual(got.Lines, []int{3}) {
+		t.Errorf("in range: got %v", got.Lines)
+	}
+}
+
+func TestMatchRowsSaysWhenItIsPartial(t *testing.T) {
+	var none time.Time
+	long := matchRows(t, "2026-08-24 15:10:00 needle\n"+strings.Repeat("x", 5<<20)+"\nneedle\n", "needle", false, none, none)
+	if long.Partial == "" || long.Total != 1 {
+		t.Errorf("overlong line: total %d, partial %q", long.Total, long.Partial)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if res, err := MatchRows(ctx, strings.NewReader(rowsLog), "error", false, none, none); err != nil || res.Partial == "" {
+		t.Errorf("out of time: %+v, %v", res, err)
+	}
+}

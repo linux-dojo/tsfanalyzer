@@ -122,6 +122,24 @@ describe("in-file search", () => {
     expect(screen.getByText("first 2 reachable")).toBeTruthy();
   });
 
+  it("asks about the rows on screen, table or raw", async () => {
+    open();
+    const table = await search("error");
+    expect(table.url.searchParams.get("format")).toBe("structured");
+    expect(table.url.searchParams.has("regex")).toBe(false);
+    await table.answer({ lines: [1, 2, 3], total: 3 });
+
+    fireEvent.click(screen.getByText("Raw view"));
+    expect(screen.queryByText("3 in file")).toBeNull();
+    await debounce();
+    expect(matches[1].url.searchParams.has("format")).toBe(false);
+
+    fireEvent.click(screen.getByText("Table view"));
+    fireEvent.change(screen.getByDisplayValue("Search"), { target: { value: "regex" } });
+    await debounce();
+    expect(matches[matches.length - 1].url.searchParams.get("regex")).toBe("1");
+  });
+
   it("steps to matches on other pages, inside the time range", async () => {
     open({ from: "2026-01-01T10:00", to: "" });
     await (await search("error")).answer({ lines: [70000, 90000], total: 2 });

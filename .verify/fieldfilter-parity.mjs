@@ -81,8 +81,10 @@ function goFieldNumber(s) {
     break;
   }
   if (end === 0) return null;
-  const v = parseFloat(s.slice(0, end).replace(/[.+-]+$/, ""));
-  return Number.isFinite(v) ? v : null;
+  // strconv.ParseFloat rejects "10.9.9.9" outright; parseFloat would read 10.9
+  const run = s.slice(0, end).replace(/[.+-]+$/, "");
+  const v = Number(run);
+  return run !== "" && Number.isFinite(v) ? v : null;
 }
 
 const GO_COND = /^\$(\d+)\s*(!~|~|>=|<=|==|!=|=|>|<)\s*(.+)$/;

@@ -15,6 +15,8 @@ func TestMatchesEndpoint(t *testing.T) {
 		body string
 	}{
 		{base + path + "&q=serial", 200, `"lines":[4],"total":1`},
+		{base + path + "&q=serial&format=structured", 200, `"total":1`},
+		{base + path + "&q=/^serial/&format=structured&regex=1", 200, `"total":1`},
 		{base + path + "&q=absent", 200, `"lines":[],"total":0`},
 		// none of these lines carry a time, so a lower bound excludes them
 		{base + path + "&q=serial&from=2026-01-01T00:00", 200, `"total":0`},
