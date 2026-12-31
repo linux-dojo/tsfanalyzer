@@ -180,6 +180,8 @@ blobs are cleared at startup, since the in-memory index does not survive a resta
   resize them (kept between sessions); double-click a border to fit the contents.
 - **Filter / Highlight** beside the search box: show only what matches, or show every
   line with the matches marked.
+- The match count and **‹ ›** cover the whole file, or the selected time range when there
+  is one. A search that failed or stopped early says so instead of showing a count as final.
 - **Go to time** jumps to the entry nearest a timestamp, on whichever page it is.
 - **◫** beside a file shows it next to the current one. The two scroll independently.
 - **☆** beside a line number bookmarks the line; the Bookmarks panel lists them in time

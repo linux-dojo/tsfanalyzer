@@ -35,6 +35,8 @@ jobs:
           node-version: "22"
       - name: Install
         run: npm install
+      - name: Test
+        run: npm test
       - name: Type-check & build
         run: npm run build
 

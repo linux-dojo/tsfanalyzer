@@ -124,6 +124,7 @@ select {
   border-radius: 5px; padding: 3px 10px; font-size: 12px; cursor: pointer;
 }
 .view-toggle:hover { background: #1f3146; }
+.view-toggle:disabled { opacity: .45; cursor: default; background: transparent; }
 .log-table-wrap {
   max-height: 520px; overflow: auto; border: 1px solid #e6e9ee;
   border-radius: 0 0 8px 8px; background: #fff;
@@ -1010,6 +1011,7 @@ td button { border: 0; background: #fdecea; color: #c0392b; padding: 5px 10px; b
   background: #fff4e0; color: #9a6300; border: 1px solid #ffe2b0;
   border-radius: 999px; padding: 1px 9px; cursor: help;
 }
+button.log-filter-bad { cursor: pointer; }
 
 .gp-best-weight { font-weight: 700; color: #1c6b41; }
 

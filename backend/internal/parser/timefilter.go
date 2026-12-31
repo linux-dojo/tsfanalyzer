@@ -58,50 +58,15 @@ func FilterLinesNumbered(r io.Reader, w io.Writer, from, to time.Time) error {
 }
 
 func filterLines(r io.Reader, w io.Writer, from, to time.Time, numbered bool) error {
-	// the same format detection and timestamp parsing as the table view
-	head, rest := headLines(r, logSniffLines)
-	gp := looksLikeGPLog(head)
-	yearHint := looseYearHint(head)
-	if yearHint == 0 {
-		yearHint = from.Year()
-	}
-	if yearHint <= 1 {
-		yearHint = time.Now().UTC().Year()
-	}
-
+	span, rest := newTimeSpan(r, from, to)
 	sc := bufio.NewScanner(rest)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	bw := bufio.NewWriter(w)
 	defer bw.Flush()
 
-	var last time.Time
-	haveTs := false
-	var gpState gpScanState
-	inRange := func() bool {
-		if !haveTs {
-			// content before any timestamp: keep only when no lower bound
-			return from.IsZero()
-		}
-		return (from.IsZero() || !last.Before(from)) && (to.IsZero() || !last.After(to))
-	}
-
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
-		keep := false
-		if gp {
-			// one physical line can hold several entries; any in range keeps it
-			for _, part := range splitGPEmbedded(strings.TrimRight(line, "\r")) {
-				gpState.add(nil, part, time.Time{}, time.Time{})
-				last, haveTs = gpState.cur, gpState.haveTime
-				keep = keep || inRange()
-			}
-		} else {
-			if t, ok := lineTime(line, &yearHint); ok {
-				last, haveTs = t, true
-			}
-			keep = inRange()
-		}
-		if keep {
+		if span.keep(line) {
 			if numbered {
 				bw.WriteString(strconv.Itoa(n))
 				bw.WriteByte('\t')
@@ -111,4 +76,55 @@ func filterLines(r io.Reader, w io.Writer, from, to time.Time, numbered bool) er
 		}
 	}
 	return sc.Err()
+}
+
+// timeSpan decides line by line whether a log is inside [from, to]. It carries
+// the last timestamp forward, so it must be shown every line in order.
+type timeSpan struct {
+	from, to time.Time
+	gp       bool
+	gpState  gpScanState
+	yearHint int
+	last     time.Time
+	haveTs   bool
+}
+
+// newTimeSpan samples the start of r to detect its format, and returns a
+// reader that still yields the whole of it.
+func newTimeSpan(r io.Reader, from, to time.Time) (*timeSpan, io.Reader) {
+	// the same format detection and timestamp parsing as the table view
+	head, rest := headLines(r, logSniffLines)
+	yearHint := looseYearHint(head)
+	if yearHint == 0 {
+		yearHint = from.Year()
+	}
+	if yearHint <= 1 {
+		yearHint = time.Now().UTC().Year()
+	}
+	return &timeSpan{from: from, to: to, gp: looksLikeGPLog(head), yearHint: yearHint}, rest
+}
+
+func (s *timeSpan) inRange() bool {
+	if !s.haveTs {
+		// content before any timestamp: keep only when no lower bound
+		return s.from.IsZero()
+	}
+	return (s.from.IsZero() || !s.last.Before(s.from)) && (s.to.IsZero() || !s.last.After(s.to))
+}
+
+func (s *timeSpan) keep(line string) bool {
+	if !s.gp {
+		if t, ok := lineTime(line, &s.yearHint); ok {
+			s.last, s.haveTs = t, true
+		}
+		return s.inRange()
+	}
+	// one physical line can hold several entries; any in range keeps it
+	keep := false
+	for _, part := range splitGPEmbedded(strings.TrimRight(line, "\r")) {
+		s.gpState.add(nil, part, time.Time{}, time.Time{})
+		s.last, s.haveTs = s.gpState.cur, s.gpState.haveTime
+		keep = keep || s.inRange()
+	}
+	return keep
 }

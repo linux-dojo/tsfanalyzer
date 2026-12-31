@@ -84,6 +84,7 @@ func NewServer(st store.Store, uploadDir string) *Server {
 	s.mux.HandleFunc("GET /api/v1/files/{id}/gp", s.handleGP)
 	s.mux.HandleFunc("GET /api/v1/files/{id}/content", s.handleContent)
 	s.mux.HandleFunc("GET /api/v1/files/{id}/search", s.handleSearch)
+	s.mux.HandleFunc("GET /api/v1/files/{id}/matches", s.handleMatches)
 	s.mux.HandleFunc("GET /api/v1/files/{id}/counters", s.handleCounters)
 	s.mux.HandleFunc("GET /api/v1/files/{id}/counters/data", s.handleCounterData)
 	s.mux.HandleFunc("DELETE /api/v1/files/{id}", s.handleDelete)
@@ -801,6 +802,63 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		"filter":       outcome.Filter,
 		"filter_error": outcome.FilterError,
 	})
+}
+
+// handleMatches gives the line numbers where a query matches in one file,
+// within the same from/to range the content endpoint takes.
+func (s *Server) handleMatches(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, err := s.store.Get(id)
+	if errors.Is(err, store.ErrNotFound) {
+		httpError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		httpError(w, http.StatusBadRequest, "missing ?path= parameter")
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(q) < 2 {
+		httpError(w, http.StatusBadRequest, "query must be at least 2 characters")
+		return
+	}
+	from, okF := parseTimeParam(r.URL.Query().Get("from"))
+	to, okT := parseTimeParam(r.URL.Query().Get("to"))
+	if !okF || !okT {
+		httpError(w, http.StatusBadRequest, "bad from/to timestamp (use YYYY-MM-DDTHH:MM)")
+		return
+	}
+
+	src, err := os.Open(rec.StoragePath)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "could not open stored archive")
+		return
+	}
+	defer src.Close()
+	sidx, err := s.store.SearchIndexFor(id)
+	if err != nil {
+		sidx = nil // still parsing, or the index could not be built
+	}
+	entry, done, err := parser.OpenEntry(sidx, src, path)
+	if errors.Is(err, parser.ErrEntryNotFound) {
+		httpError(w, http.StatusNotFound, "no such file in archive: "+path)
+		return
+	}
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "could not read archive")
+		return
+	}
+	defer done()
+
+	ctx, cancel := context.WithTimeout(r.Context(), searchDeadline)
+	defer cancel()
+	res, err := parser.MatchLines(ctx, entry, q, from, to)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "search failed: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleGP(w http.ResponseWriter, r *http.Request) {

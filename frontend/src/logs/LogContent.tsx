@@ -3,10 +3,12 @@ import type { Bookmarks } from "./bookmarks";
 import { setColumnWidth, trackDrag, useColumnWidths } from "./columns";
 import { normalizeTs, segments, wrapStarts } from "./layout";
 import type { Range } from "./layout";
-import { asServerQuery, parseLineQuery } from "./query";
+import { parseLineQuery } from "./query";
 import type { SearchMode } from "./query";
 import { fileViewFor } from "./state";
-import type { LogEntryRow, SearchResult, ViewItem } from "./types";
+import type { LogEntryRow, ViewItem } from "./types";
+import { nextMatch, useLogSearch } from "./useLogSearch";
+import type { LogSearch } from "./useLogSearch";
 
 const ROW_H = 22; // px, fixed row height for virtualization
 const PAGE_LIMIT = 50000; // lines per server page (matches backend)
@@ -103,6 +105,44 @@ function measureChar(host: HTMLElement): number {
   return w || 7.5;
 }
 
+/* How many matches there are, and how far that number can be trusted. The page
+   count is shown separately when it differs, so a small number on screen is
+   never mistaken for the file's total. */
+function SearchStatus({ search, onPage, ranged }: { search: LogSearch; onPage: number; ranged: boolean }) {
+  const where = ranged ? "in time range" : "in file";
+  const page = <span className="log-search-count log-search-page">{onPage.toLocaleString()} on this page</span>;
+  if (search.state === "idle") return page;
+  if (search.state === "searching") {
+    return <><span className="log-search-count">searching…</span>{page}</>;
+  }
+  if (search.state === "failed") {
+    return (
+      <>
+        <button className="log-filter-bad" title={`${search.error}. Click to try again.`} onClick={search.retry}>
+          search failed — retry
+        </button>
+        {page}
+      </>
+    );
+  }
+  const { total, lines, partial } = search;
+  return (
+    <>
+      <span className="log-search-count">
+        {partial ? "at least " : ""}{total.toLocaleString()} {where}
+      </span>
+      {partial && <span className="log-filter-bad" title={`Not the whole file: ${partial}.`}>partial</span>}
+      {lines.length < total && (
+        <span className="log-filter-bad"
+          title={`\u2039 \u203a step through the first ${lines.length.toLocaleString()} matches only.`}>
+          first {lines.length.toLocaleString()} reachable
+        </span>
+      )}
+      {total !== onPage && page}
+    </>
+  );
+}
+
 export function LogContent({
   fileId,
   path,
@@ -165,55 +205,12 @@ export function LogContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jump, view]);
 
-  // Where the matches actually are in the whole file.
-  //
-  // The structured view holds one page of entries, so filtering it in the
-  // browser only ever searched that page: a term whose hits lie past the page
-  // boundary looked almost absent, while the archive-wide search reported the
-  // real number. The server's search is indexed and can be scoped to a single
-  // path, so it is asked for the true positions and the page count is shown as
-  // what it is — a subset.
-  const [fileMatches, setFileMatches] = useState<
-    { lines: number[]; total: number; truncated: boolean } | null
-  >(null);
-
-  useEffect(() => {
-    const trimmed = q.trim();
-    if (trimmed.length < 2) {
-      setFileMatches(null);
-      return;
-    }
-    const ac = new AbortController();
-    const timer = setTimeout(() => {
-      const params = new URLSearchParams({ q: asServerQuery(trimmed, mode), paths: path, limit: "2000" });
-      fetch(`/api/v1/files/${fileId}/search?${params.toString()}`, { signal: ac.signal })
-        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-        .then((d) => {
-          const lines: number[] = (d.results ?? [])
-            .filter((r: SearchResult) => r.type === "line" && r.line_no)
-            .map((r: SearchResult) => r.line_no as number)
-            .sort((a: number, b: number) => a - b);
-          setFileMatches({ lines, total: lines.length, truncated: Boolean(d.truncated) });
-        })
-        .catch(() => {
-          // leave the page-local count as the only figure rather than a wrong one
-        });
-    }, 400);
-    return () => {
-      clearTimeout(timer);
-      ac.abort();
-    };
-  }, [q, mode, fileId, path]);
-
+  const search = useLogSearch(fileId, path, q, mode, from, to);
+  const canStep = search.state === "done" && search.lines.length > 0;
   const gotoMatch = (dir: 1 | -1) => {
-    const lines = fileMatches?.lines ?? [];
-    if (lines.length === 0) return;
-    const cur = seek?.line ?? 0;
-    const next =
-      dir === 1
-        ? lines.find((l) => l > cur) ?? lines[0]
-        : [...lines].reverse().find((l) => l < cur) ?? lines[lines.length - 1];
-    setTarget({ line: next });
+    if (search.state !== "done") return;
+    const line = nextMatch(search.lines, seek?.line ?? 0, dir);
+    if (line !== undefined) setTarget({ line });
   };
 
   const contentKey = (off: number) =>
@@ -605,27 +602,13 @@ export function LogContent({
           </select>
           {!query.empty && (
             <>
-              <span className="log-search-count">
-                {fileMatches
-                  ? `${fileMatches.truncated ? "first " : ""}${fileMatches.total} in file`
-                  : `${matchCount} match${matchCount === 1 ? "" : "es"}`}
-              </span>
-              {/* The page count is shown separately when it differs, so a small
-                  number on screen is never mistaken for the file's total. */}
-              {fileMatches && fileMatches.total !== matchCount && (
-                <span className="log-search-count log-search-page" title={
-                  `This page holds ${matchCount} of the ${fileMatches.total} matches in the file. ` +
-                  `Use \u2039 \u203a to step through all of them.`
-                }>
-                  {matchCount} on this page
-                </span>
-              )}
-              {fileMatches && fileMatches.total > 0 && (
+              <SearchStatus search={search} onPage={matchCount} ranged={Boolean(from || to)} />
+              {search.state !== "idle" && (
                 <>
                   <button className="view-toggle" title="Previous match in this file"
-                    onClick={() => gotoMatch(-1)}>&#8249;</button>
+                    disabled={!canStep} onClick={() => gotoMatch(-1)}>&#8249;</button>
                   <button className="view-toggle" title="Next match in this file"
-                    onClick={() => gotoMatch(1)}>&#8250;</button>
+                    disabled={!canStep} onClick={() => gotoMatch(1)}>&#8250;</button>
                 </>
               )}
             </>

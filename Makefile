@@ -2,6 +2,7 @@
 
 test:
 	cd backend && go vet ./... && go test ./...
+	cd frontend && npm install && npm test
 
 build:
 	cd backend && go build ./...
